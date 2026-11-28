@@ -12,6 +12,8 @@
  *   POST   /skills/validate     → dry-run validation, always 200
  *   GET    /skills/content      → read one document (?name=)
  *   DELETE /skills/<name>       → delete a per-user skill
+ *   POST   /skills/<name>/state → enable/disable { enabled }, by moving the
+ *                                 skill out of every scanned root
  *   GET    /usage               → load counts folded from session logs
  *
  * @module dsh-skill-catalog
@@ -22,7 +24,7 @@ import { join } from 'node:path';
 
 import { MAX_SKILL_FILE_BYTES, frontmatterBody, validateSkillDirectory, validateSkillDocument } from './lib/skill-file.js';
 import { lintSkill } from './lib/skill-lint.js';
-import { createSkillsStore, resolveConfiguredPath } from './lib/skills-store.js';
+import { createSkillsStore, displayPath, resolveConfiguredPath } from './lib/skills-store.js';
 import { createUsageIndex } from './lib/skill-usage.js';
 
 export const name = 'skill-catalog';
@@ -98,6 +100,7 @@ export function apply(ctx) {
 							ok: true,
 							generatedAt: new Date().toISOString(),
 							home: store.home,
+							disabledRoot: displayPath(store.disabledRoot),
 							roots: snapshot.roots,
 							skills: snapshot.skills.map((skill) => ({
 								...skill,
@@ -229,12 +232,62 @@ export function apply(ctx) {
 				kind: 'prefix',
 				path: SKILLS_PATH,
 				handler: route(async (req, res) => {
-					if (req.method !== 'DELETE') {
-						sendMethodNotAllowed(res, 'DELETE');
-						return;
-					}
 					const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
 					const suffix = pathname.slice(`${SKILLS_PATH}/`.length);
+					if (req.method === 'POST' && suffix.endsWith('/state')) {
+						const raw = suffix.slice(0, -'/state'.length);
+						if (raw === '' || raw.includes('/')) {
+							sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
+							return;
+						}
+						let requestedState;
+						try {
+							requestedState = decodeURIComponent(raw);
+						} catch {
+							sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
+							return;
+						}
+						const body = await readJsonBody(req);
+						if (!body.ok) {
+							sendJson(res, body.status, { ok: false, code: body.code, message: body.message });
+							return;
+						}
+						const enabled = body.value?.enabled;
+						if (typeof enabled !== 'boolean') {
+							sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'enabled' });
+							return;
+						}
+						const toggled = await store.setEnabled(requestedState, enabled);
+						if (!toggled.ok) {
+							const status =
+								toggled.code === 'not-found'
+									? 404
+									: toggled.code === 'not-editable' || toggled.code === 'unsafe-target' || toggled.code === 'exists'
+										? 409
+										: toggled.code === 'invalid-name'
+											? 400
+											: 500;
+							sendJson(res, status, {
+								ok: false,
+								code: toggled.code,
+								...(toggled.message === undefined ? {} : { message: toggled.message }),
+							});
+							return;
+						}
+						sendJson(res, 200, {
+							ok: true,
+							name: toggled.name,
+							disabled: toggled.disabled,
+							changed: toggled.changed,
+							format: toggled.format,
+							path: toggled.path,
+						});
+						return;
+					}
+					if (req.method !== 'DELETE') {
+						sendMethodNotAllowed(res, 'DELETE, POST');
+						return;
+					}
 					if (suffix === '' || suffix.includes('/')) {
 						sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
 						return;
@@ -450,7 +503,7 @@ function lintResultBody(lint) {
 function unusedNames(skills, usage) {
 	const out = [];
 	for (const skill of skills) {
-		if (skill.invalid === true) {
+		if (skill.invalid === true || skill.disabled === true) {
 			continue;
 		}
 		const entry = usage[skill.name];

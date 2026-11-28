@@ -42,6 +42,26 @@ window.__ModuleLoader__.load({
 		/** @type {Record<string, string>} */
 		const EN = {
 			nav: 'Skills',
+			tabSkills: 'Skills',
+			tabMonitor: 'Usage',
+			searchPlaceholder: 'Search by name or description',
+			searchClear: 'Clear search',
+			countLabel: '{count} skills',
+			countOne: '1 skill',
+			countFiltered: '{shown} of {total}',
+			filterAll: 'All',
+			filterOn: 'Enabled',
+			filterOff: 'Disabled',
+			badgeDisabled: 'Disabled',
+			actionDisable: 'Disable',
+			actionEnable: 'Enable',
+			toggleLabelDisable: 'Disable {name}',
+			toggleLabelEnable: 'Enable {name}',
+			disabledNotice: 'Disabled "{name}".',
+			enabledNotice: 'Enabled "{name}".',
+			toggleFailed: 'Could not change this skill.',
+			emptyMatchTitle: 'No skills match',
+			emptyMatchBody: 'Try another search term, or clear the filters.',
 			title: 'Skills',
 			subtitle: 'Skills this machine offers the assistant — with real load counts from session logs. Drop a SKILL.md to add your own.',
 			refresh: 'Refresh',
@@ -186,6 +206,26 @@ window.__ModuleLoader__.load({
 		/** @type {Record<string, string>} */
 		const ZH = {
 			nav: '技能',
+			tabSkills: '技能',
+			tabMonitor: '监控',
+			searchPlaceholder: '搜索名称或描述',
+			searchClear: '清除搜索',
+			countLabel: '{count} 个技能',
+			countOne: '1 个技能',
+			countFiltered: '{shown} / {total}',
+			filterAll: '全部',
+			filterOn: '已启用',
+			filterOff: '已禁用',
+			badgeDisabled: '已禁用',
+			actionDisable: '禁用',
+			actionEnable: '启用',
+			toggleLabelDisable: '禁用「{name}」',
+			toggleLabelEnable: '启用「{name}」',
+			disabledNotice: '已禁用「{name}」。',
+			enabledNotice: '已启用「{name}」。',
+			toggleFailed: '切换失败。',
+			emptyMatchTitle: '没有匹配的技能',
+			emptyMatchBody: '换个关键词，或清除筛选。',
 			title: '技能',
 			subtitle: '本机提供给助手的全部技能，附带会话日志里的真实加载次数。拖入 SKILL.md 即可添加。',
 			refresh: '刷新',
@@ -722,6 +762,18 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		/** A magnifier for the catalog filter. */
+		/** @param {{ size?: number }} props */
+		function IconSearch(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('circle', { cx: 7, cy: 7, r: 4.3, stroke: 'currentColor', strokeWidth: 1.5 }),
+				h('path', { d: 'M10.2 10.2 13.4 13.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+			);
+		}
+
 		/** A folder, for the directory-style upload. */
 		/** @param {{ size?: number }} props */
 		function IconFolder(props) {
@@ -931,9 +983,13 @@ window.__ModuleLoader__.load({
 			const peak = Math.max(1, ...days.map((day) => day.count));
 			const spanTotal = days.reduce((sum, day) => sum + day.count, 0);
 			const activeDays = days.filter((day) => day.count > 0).length;
+			// Disabled skills are parked, not installable by the agent, so they would
+			// only inflate the "never loaded" figure and the idle list.
+			const enabledSkills = skills.filter((skill) => skill.disabled !== true);
+			const disabledNames = new Set(skills.filter((skill) => skill.disabled === true).map((skill) => skill.name));
 			const unusedCount = Array.isArray(usage.unused)
-				? usage.unused.length
-				: skills.filter((skill) => skill.invalid !== true && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0)).length;
+				? usage.unused.filter((name) => !disabledNames.has(name)).length
+				: enabledSkills.filter((skill) => skill.invalid !== true && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0)).length;
 
 			/** @type {{ icon: any, label: string, value: string, note?: string, tone?: string }[]} */
 			const figures = [
@@ -971,7 +1027,7 @@ window.__ModuleLoader__.load({
 				})
 				.slice()
 				.sort((left, right) => (right.usage?.calls ?? 0) - (left.usage?.calls ?? 0) || left.name.localeCompare(right.name));
-			const idle = skills.filter((skill) => skill.invalid !== true && (skill.usage?.calls ?? 0) <= 0).map((skill) => skill.name);
+			const idle = enabledSkills.filter((skill) => skill.invalid !== true && (skill.usage?.calls ?? 0) <= 0).map((skill) => skill.name);
 
 			return h(
 				'section',
@@ -1140,6 +1196,34 @@ window.__ModuleLoader__.load({
 			{ days: 90, label: 'spanNinety' },
 		];
 
+		/** localStorage key for the active tab. */
+		const VIEW_KEY = 'dsh.skill-catalog.view';
+
+		/**
+		 * The active tab, persisted so the panel reopens where the user left
+		 * it instead of snapping back to the catalog.
+		 *
+		 * @returns {['skills' | 'monitor', (next: 'skills' | 'monitor') => void]}
+		 */
+		function usePanelView() {
+			const [view, setView] = useState(() => {
+				try {
+					return window.localStorage.getItem(VIEW_KEY) === 'monitor' ? 'monitor' : 'skills';
+				} catch {
+					return 'skills';
+				}
+			});
+			const choose = useCallback((next) => {
+				setView(next);
+				try {
+					window.localStorage.setItem(VIEW_KEY, next);
+				} catch {
+					// Storage is optional; the tab still works this session.
+				}
+			}, []);
+			return [view, choose];
+		}
+
 		/**
 		 * The selected span, persisted in localStorage so reopening the panel
 		 * keeps the view the user chose rather than resetting to the default.
@@ -1200,6 +1284,124 @@ window.__ModuleLoader__.load({
 			return days;
 		}
 
+		/**
+		 * A pill switch that flips one editable skill between enabled (the
+		 * assistant can see it) and disabled (parked on disk).
+		 *
+		 * @param {{ checked: boolean, busy?: boolean, label: string, onChange: () => void }} props
+		 */
+		function Switch(props) {
+			return h(
+				'button',
+				{
+					type: 'button',
+					role: 'switch',
+					className: 'dskm-switch' + (props.checked ? ' dskm-switch--on' : '') + (props.busy === true ? ' dskm-switch--busy' : ''),
+					'aria-checked': props.checked,
+					'aria-label': props.label,
+					title: props.label,
+					disabled: props.busy === true,
+					onClick: (event) => {
+						event.stopPropagation();
+						props.onChange();
+					},
+				},
+				h('span', { className: 'dskm-switchKnob', 'aria-hidden': 'true' }),
+			);
+		}
+
+		/**
+		 * One skill as a card: name, the enable switch, the description the
+		 * model actually reads, provenance chips, and the card's own actions.
+		 *
+		 * @param {{
+		 *   skill: any,
+		 *   expanded: boolean,
+		 *   confirming: boolean,
+		 *   deleting: boolean,
+		 *   busy: boolean,
+		 *   onToggleModel: () => void,
+		 *   onPreview: () => void,
+		 *   onAskDelete: () => void,
+		 *   onCancelDelete: () => void,
+		 *   onConfirmDelete: () => void,
+		 *   onToggleEnabled: () => void,
+		 * }} props
+		 */
+		function SkillCard(props) {
+			const skill = props.skill;
+			const invalid = skill.invalid === true;
+			const editable = skill.editable === true;
+			const disabled = skill.disabled === true;
+			const hints = Array.isArray(skill.lint?.hints) ? skill.lint.hints : [];
+			const warning = hints.some((hint) => hint.severity !== 'info');
+			const neverUsed = !invalid && !disabled && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0);
+
+			const className = ['dskm-card', invalid ? 'dskm-card--invalid' : '', disabled ? 'dskm-card--off' : '', skill.shadowed === true ? 'dskm-card--shadowed' : '', props.expanded ? 'dskm-card--open' : '']
+				.filter((part) => part !== '')
+				.join(' ');
+
+			return h(
+				'li',
+				{ className },
+				h(
+					'div',
+					{ className: 'dskm-cardTop' },
+					h(
+						'span',
+						{ className: 'dskm-cardTitle' },
+						h('span', { className: 'dskm-cardName', title: skill.name }, skill.name ?? '—'),
+						warning ? h('span', { className: 'dskm-cardWarn', title: hintLabel(hints.find((hint) => hint.severity !== 'info')), 'aria-hidden': 'true' }) : null,
+					),
+					editable && !invalid
+						? h(Switch, {
+								checked: !disabled,
+								busy: props.busy,
+								label: t(disabled ? 'toggleLabelEnable' : 'toggleLabelDisable', { name: skill.name }),
+								onChange: props.onToggleEnabled,
+							})
+						: null,
+				),
+				h('p', { className: 'dskm-cardDesc' + (invalid ? ' dskm-cardDesc--invalid' : '') }, invalid ? reasonLabel(skill.reason) : skill.description ?? ''),
+				props.expanded ? h(ModelView, { skill, hints }) : null,
+				h(
+					'div',
+					{ className: 'dskm-cardTags' },
+					h('span', { className: 'dskm-chip' }, sourceLabel(skill.source)),
+					disabled ? h('span', { className: 'dskm-chip dskm-chip--muted' }, t('badgeDisabled')) : null,
+					editable ? null : h('span', { className: 'dskm-chip dskm-chip--muted' }, t('badgeReadonly')),
+					skill.shadowed === true ? h('span', { className: 'dskm-chip dskm-chip--warn' }, t('badgeShadowed')) : null,
+					h('span', { className: 'dskm-cardUsage' + (neverUsed ? ' dskm-cardUsage--never' : '') }, usageLabel(skill.usage)),
+				),
+				h(
+					'div',
+					{ className: 'dskm-cardFoot' },
+					invalid || disabled
+						? null
+						: h(
+								'button',
+								{ type: 'button', className: 'dskm-link', 'aria-expanded': props.expanded, onClick: props.onToggleModel },
+								props.expanded ? t('closeCatalog') : t('catalogHeading'),
+							),
+					h('button', { type: 'button', className: 'dskm-link', onClick: props.onPreview }, t('previewSource')),
+					editable
+						? props.confirming
+							? h(
+									'span',
+									{ className: 'dskm-confirm dskm-push' },
+									h(
+										'button',
+										{ type: 'button', className: 'dskm-btn dskm-btn--danger dskm-btn--sm', disabled: props.deleting, onClick: props.onConfirmDelete },
+										props.deleting ? t('removing') : t('confirmDelete'),
+									),
+									h('button', { type: 'button', className: 'dskm-link', onClick: props.onCancelDelete }, t('cancel')),
+								)
+							: h('button', { type: 'button', className: 'dskm-link dskm-link--danger dskm-push', onClick: props.onAskDelete }, t('deleteSkill'))
+						: null,
+				),
+			);
+		}
+
 		function SkillsPanel() {
 			useLocale();
 
@@ -1215,6 +1417,10 @@ window.__ModuleLoader__.load({
 			const [confirming, setConfirming] = useState(/** @type {string | null} */ (null));
 			const [deleting, setDeleting] = useState(/** @type {string | null} */ (null));
 			const [expandedModel, setExpandedModel] = useState(/** @type {string | null} */ (null));
+			const [view, setView] = usePanelView();
+			const [query, setQuery] = useState('');
+			const [filter, setFilter] = useState(/** @type {'all' | 'on' | 'off'} */ ('all'));
+			const [pending, setPending] = useState(/** @type {string | null} */ (null));
 			const [dragging, setDragging] = useState(false);
 			const dragDepth = useRef(0);
 			const fileInput = useRef(/** @type {HTMLInputElement | null} */ (null));
@@ -1391,6 +1597,22 @@ window.__ModuleLoader__.load({
 				[load],
 			);
 
+			const toggleEnabled = useCallback(
+				async (skill) => {
+					const nextEnabled = skill.disabled === true;
+					setPending(skill.name);
+					const result = await api('POST', `skills/${encodeURIComponent(skill.name)}/state`, { enabled: nextEnabled });
+					setPending(null);
+					if (result.ok) {
+						setNotice({ tone: 'ok', text: t(nextEnabled ? 'enabledNotice' : 'disabledNotice', { name: skill.name }) });
+						await load();
+						return;
+					}
+					setNotice({ tone: 'error', text: `${t('toggleFailed')} ${describe(result)}` });
+				},
+				[load],
+			);
+
 			const openPreview = useCallback(async (name) => {
 				setPreview({ name, loading: true });
 				const result = await api('GET', `skills/content?name=${encodeURIComponent(name)}`);
@@ -1416,26 +1638,52 @@ window.__ModuleLoader__.load({
 					? skills.find((skill) => skill.shadowed === true && skill.name === draft.validation.skill.name)?.name
 					: undefined;
 
+			const needle = query.trim().toLowerCase();
+			const visible = skills.filter((skill) => {
+				if (filter === 'on' && skill.disabled === true) {
+					return false;
+				}
+				if (filter === 'off' && skill.disabled !== true) {
+					return false;
+				}
+				if (needle === '') {
+					return true;
+				}
+				const haystack = [skill.name, skill.description, skill.whenToUse].filter((part) => typeof part === 'string').join(' ').toLowerCase();
+				return haystack.includes(needle);
+			});
+			const narrowed = needle !== '' || filter !== 'all';
+
 			/** @type {React.ReactNode[]} */
-			const headerActions = [
+			const headerActions = [];
+			if (view === 'skills') {
+				headerActions.push(
+					h(
+						'button',
+						{ key: 'upload-folder', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openFolderPicker },
+						h(IconFolder, { size: 15 }),
+						h('span', null, t('uploadFolderBtn')),
+					),
+					h(
+						'button',
+						{ key: 'upload', type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
+						h(IconUpload, { size: 15 }),
+						h('span', null, t('uploadBtn')),
+					),
+				);
+			}
+			headerActions.push(
 				h(
 					'button',
 					{ key: 'refresh', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load(), disabled: phase === 'loading' },
 					h(IconRefresh, { size: 14 }),
 					h('span', null, t('refresh')),
 				),
-				h(
-					'button',
-					{ key: 'upload-folder', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openFolderPicker },
-					h(IconFolder, { size: 15 }),
-					h('span', null, t('uploadFolderBtn')),
-				),
-				h(
-					'button',
-					{ key: 'upload', type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-					h(IconUpload, { size: 15 }),
-					h('span', null, t('uploadBtn')),
-				),
+			);
+
+			const TABS = [
+				{ id: 'skills', label: t('tabSkills') },
+				{ id: 'monitor', label: t('tabMonitor') },
 			];
 
 			return h(
@@ -1482,135 +1730,164 @@ window.__ModuleLoader__.load({
 					'div',
 					{ className: 'dskm-page' },
 					h(
-					'div',
-					{ className: 'dskm-head' },
-					h(
 						'div',
-						{ className: 'dskm-headText' },
-						h('h2', { className: 'dskm-title' }, t('title')),
-						h('p', { className: 'dskm-subtitle' }, t('subtitle')),
-					),
-					h('div', { className: 'dskm-headActions' }, headerActions),
-				),
-				phase === 'ready' ? h(Dashboard, { skills, usage: snapshot?.usage ?? null }) : null,
-				notice === null ? null : h('div', { className: `dskm-notice dskm-notice--${notice.tone}`, role: 'status' }, notice.text),
-				phase === 'loading' ? h('div', { className: 'dskm-loading' }, t('loadingLabel')) : null,
-				phase === 'error'
-					? h(
+						{ className: 'dskm-head' },
+						h(
 							'div',
-							{ className: 'dskm-errorBox' },
-							h('p', { className: 'dskm-errorText' }, `${t('loadError')} ${errorText}`),
-							h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load() }, t('retry')),
-						)
-					: null,
-				phase === 'ready' && skills.length === 0
-					? h(
-							'div',
-							{ className: 'dskm-empty' },
-							h(
-								'div',
-								{ className: 'dskm-emptyText' },
-								h('h3', { className: 'dskm-emptyTitle' }, t('emptyTitle')),
-								h('p', { className: 'dskm-emptyBody' }, t('emptyBody')),
-							),
-							h(
-								'button',
-								{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-								h(IconUpload, { size: 15 }),
-								h('span', null, t('uploadBtn')),
-							),
-						)
-					: null,
-				phase === 'ready' && skills.length > 0
-					? h(
-							'ul',
-							{ className: 'dskm-list' },
-							skills.map((skill) => {
-								const invalid = skill.invalid === true;
-								const editable = skill.editable === true;
-								const modelOff = skill.invocation?.modelInvocable === false;
-								const userOff = skill.invocation?.userInvocable === false;
-								const hints = Array.isArray(skill.lint?.hints) ? skill.lint.hints : [];
-								const expanded = expandedModel === skill.name;
-								const neverUsed = !invalid && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0);
-								return h(
-									'li',
+							{ className: 'dskm-tabs', role: 'tablist', 'aria-label': t('nav') },
+							TABS.map((tab) =>
+								h(
+									'button',
 									{
-										key: `${skill.path}:${skill.name}`,
-										className: `dskm-row${invalid ? ' dskm-row--invalid' : ''}${skill.shadowed === true ? ' dskm-row--shadowed' : ''}${expanded ? ' dskm-row--open' : ''}`,
+										key: tab.id,
+										type: 'button',
+										role: 'tab',
+										className: 'dskm-tab' + (view === tab.id ? ' dskm-tab--on' : ''),
+										'aria-selected': view === tab.id,
+										onClick: () => setView(tab.id),
 									},
-									invalid ? h('span', { className: 'dskm-rowSpine', 'aria-hidden': 'true' }) : null,
-									h(
-										'div',
-										{ className: 'dskm-rowMain' },
-										h(
-											'div',
-											{ className: 'dskm-rowHead' },
-											h('span', { className: 'dskm-name', title: skill.name }, skill.name ?? '—'),
-											h(
-												'div',
-												{ className: 'dskm-rowActions' },
-												modelOff ? h('span', { className: 'dskm-flag' }, t('badgeModelOff')) : null,
-												userOff ? h('span', { className: 'dskm-flag' }, t('badgeUserOff')) : null,
-												h(
-													'button',
-													{
-														type: 'button',
-														className: 'dskm-link',
-														'aria-expanded': expanded,
-														onClick: () => setExpandedModel(expanded ? null : skill.name),
-													},
-													expanded ? t('closeCatalog') : t('catalogHeading'),
-												),
-												h('button', { type: 'button', className: 'dskm-link', onClick: () => void openPreview(skill.name) }, t('previewSource')),
-												editable
-													? confirming === skill.name
-														? h(
-																'span',
-																{ className: 'dskm-confirm' },
-																h(
-																	'button',
-																	{
-																		type: 'button',
-																		className: 'dskm-btn dskm-btn--danger dskm-btn--sm',
-																		disabled: deleting === skill.name,
-																		onClick: () => void remove(skill.name),
-																	},
-																	deleting === skill.name ? t('removing') : t('confirmDelete'),
-																),
-																h('button', { type: 'button', className: 'dskm-link', onClick: () => setConfirming(null) }, t('cancel')),
-															)
-														: h('button', { type: 'button', className: 'dskm-link dskm-link--danger', onClick: () => setConfirming(skill.name) }, t('deleteSkill'))
-													: null,
+									tab.label,
+								),
+							),
+						),
+						h('div', { className: 'dskm-headActions' }, headerActions),
+					),
+					view === 'skills'
+						? h(
+								'div',
+								{ className: 'dskm-toolbar' },
+								h(
+									'label',
+									{ className: 'dskm-search' },
+									h('span', { className: 'dskm-searchIcon', 'aria-hidden': 'true' }, h(IconSearch, { size: 14 })),
+									h('input', {
+										className: 'dskm-searchInput',
+										type: 'search',
+										value: query,
+										placeholder: t('searchPlaceholder'),
+										'aria-label': t('searchPlaceholder'),
+										onChange: (event) => setQuery(event.target.value),
+									}),
+									query === ''
+										? null
+										: h(
+												'button',
+												{
+													type: 'button',
+													className: 'dskm-searchClear',
+													onClick: () => setQuery(''),
+													'aria-label': t('searchClear'),
+												},
+												h(IconClose, { size: 12 }),
 											),
-										),
+								),
+								h(
+									'div',
+									{ className: 'dskm-filter', role: 'group' },
+									[
+										{ id: 'all', label: t('filterAll') },
+										{ id: 'on', label: t('filterOn') },
+										{ id: 'off', label: t('filterOff') },
+									].map((option) =>
 										h(
-											'p',
-											{ className: `dskm-desc${invalid ? ' dskm-desc--invalid' : ''}` },
-											invalid ? reasonLabel(skill.reason) : skill.description ?? '',
-										),
-										expanded ? h(ModelView, { skill, hints }) : null,
-										h(
-											'div',
-											{ className: 'dskm-rowFoot' },
-											h(
-												'span',
-												{ className: 'dskm-provenance' },
-												h(
-													'span',
-													{ className: neverUsed ? 'dskm-usage dskm-usage--never' : 'dskm-usage' },
-													usageLabel(skill.usage),
-												),
-												h('span', null, sourceLabel(skill.source)),
-												editable ? null : h('span', { className: 'dskm-provenanceNote' }, t('badgeReadonly')),
-												skill.shadowed === true ? h('span', { className: 'dskm-provenanceNote dskm-provenanceNote--warn' }, t('badgeShadowed')) : null,
-											),
+											'button',
+											{
+												key: option.id,
+												type: 'button',
+												className: 'dskm-filterBtn' + (filter === option.id ? ' dskm-filterBtn--on' : ''),
+												'aria-pressed': filter === option.id,
+												onClick: () => setFilter(option.id),
+											},
+											option.label,
 										),
 									),
-								);
-							}),
-						)
-					: null,
+								),
+								h(
+									'span',
+									{ className: 'dskm-count' },
+									narrowed
+										? t('countFiltered', { shown: visible.length, total: skills.length })
+										: skills.length === 1
+											? t('countOne')
+											: t('countLabel', { count: skills.length }),
+								),
+							)
+						: null,
+					view === 'monitor' && phase === 'ready' ? h(Dashboard, { skills, usage: snapshot?.usage ?? null }) : null,
+					notice === null ? null : h('div', { className: `dskm-notice dskm-notice--${notice.tone}`, role: 'status' }, notice.text),
+					phase === 'loading' ? h('div', { className: 'dskm-loading' }, t('loadingLabel')) : null,
+					phase === 'error'
+						? h(
+								'div',
+								{ className: 'dskm-errorBox' },
+								h('p', { className: 'dskm-errorText' }, `${t('loadError')} ${errorText}`),
+								h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load() }, t('retry')),
+							)
+						: null,
+					view === 'skills' && phase === 'ready' && skills.length === 0
+						? h(
+								'div',
+								{ className: 'dskm-empty' },
+								h(
+									'div',
+									{ className: 'dskm-emptyText' },
+									h('h3', { className: 'dskm-emptyTitle' }, t('emptyTitle')),
+									h('p', { className: 'dskm-emptyBody' }, t('emptyBody')),
+								),
+								h(
+									'button',
+									{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
+									h(IconUpload, { size: 15 }),
+									h('span', null, t('uploadBtn')),
+								),
+							)
+						: null,
+					view === 'skills' && phase === 'ready' && skills.length > 0 && visible.length === 0
+						? h(
+								'div',
+								{ className: 'dskm-empty' },
+								h(
+									'div',
+									{ className: 'dskm-emptyText' },
+									h('h3', { className: 'dskm-emptyTitle' }, t('emptyMatchTitle')),
+									h('p', { className: 'dskm-emptyBody' }, t('emptyMatchBody')),
+								),
+								h(
+									'button',
+									{
+										type: 'button',
+										className: 'dskm-btn dskm-btn--ghost',
+										onClick: () => {
+											setQuery('');
+											setFilter('all');
+										},
+									},
+									t('filterAll'),
+								),
+							)
+						: null,
+					view === 'skills' && phase === 'ready' && visible.length > 0
+						? h(
+								'ul',
+								{ className: 'dskm-grid' },
+								visible.map((skill) =>
+									h(SkillCard, {
+										key: `${skill.path}:${skill.name}`,
+										skill,
+										expanded: expandedModel === skill.name,
+										confirming: confirming === skill.name,
+										deleting: deleting === skill.name,
+										busy: pending === skill.name,
+										onToggleModel: () => setExpandedModel(expandedModel === skill.name ? null : skill.name),
+										onPreview: () => void openPreview(skill.name),
+										onAskDelete: () => setConfirming(skill.name),
+										onCancelDelete: () => setConfirming(null),
+										onConfirmDelete: () => void remove(skill.name),
+										onToggleEnabled: () => void toggleEnabled(skill),
+									}),
+								),
+							)
+						: null,
 				),
 				h('p', { className: 'dskm-foot' }, t('installRoot', { path: installRoot })),
 				dragging ? h('div', { className: 'dskm-dropzone' }, h(IconUpload, { size: 26 }), h('span', null, t('dropHere'))) : null,
@@ -1774,13 +2051,75 @@ window.__ModuleLoader__.load({
 		// ------------------------------------------------------------------ css
 
 		const CSS = `
-.dskm-root { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; box-sizing: border-box; padding: 32px 32px 56px; }
-.dskm-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 940px; margin: 0 auto; }
-.dskm-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.dskm-headText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.dskm-title { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.015em; color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-subtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary, #6b7280); max-width: 58ch; }
+.dskm-root { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary, #1f2328); -webkit-font-smoothing: antialiased; }
+.dskm-page { display: flex; flex-direction: column; gap: 13px; height: 100%; min-height: 0; padding: 14px 16px 18px; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; }
+
+/* Head: section tabs on the left, page actions on the right. */
+.dskm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .dskm-headActions { display: inline-flex; align-items: center; gap: 8px; }
+.dskm-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-tab { appearance: none; border: none; background: transparent; font: inherit; font-size: 12.5px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary, #6b7280); padding: 5px 14px; border-radius: 7px; cursor: pointer; transition: background-color .14s ease, color .14s ease, box-shadow .14s ease; }
+.dskm-tab:hover { color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-tab--on { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2328); box-shadow: 0 1px 2px rgba(16, 24, 40, .08), 0 0 0 1px rgba(16, 24, 40, .05); }
+.dskm-tab:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
+
+/* Toolbar: search, state filter, count. */
+.dskm-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dskm-search { position: relative; display: flex; align-items: center; gap: 7px; flex: 1 1 200px; max-width: 320px; height: 32px; padding: 0 9px 0 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-tertiary, #8b93a1); transition: border-color .14s ease, box-shadow .14s ease; }
+.dskm-search:focus-within { border-color: var(--dsw-alias-brand-primary, #4f6ef7); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 13%, transparent); }
+.dskm-searchIcon { display: inline-flex; align-items: center; flex: none; }
+.dskm-searchInput { flex: 1 1 auto; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-searchInput::placeholder { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-searchInput::-webkit-search-cancel-button { display: none; }
+.dskm-searchClear { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-tertiary, #8b93a1); cursor: pointer; }
+.dskm-searchClear:hover { background: var(--dsw-alias-bg-layer-2, #f4f5f7); color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-filter { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-filterBtn { appearance: none; border: none; background: transparent; font: inherit; font-size: 12px; line-height: 17px; padding: 4px 10px; border-radius: 6px; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; transition: background-color .14s ease, color .14s ease; }
+.dskm-filterBtn:hover { color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-filterBtn--on { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2328); box-shadow: 0 1px 2px rgba(16, 24, 40, .1); }
+.dskm-filterBtn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 1px; }
+.dskm-count { margin-left: auto; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Card grid. */
+.dskm-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 10px; align-content: start; }
+.dskm-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 12px 13px 10px; border-radius: 11px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease; }
+.dskm-card:hover { border-color: color-mix(in srgb, var(--dsw-alias-border-l2, #e5e7eb) 40%, var(--dsw-alias-label-tertiary, #8b93a1)); box-shadow: 0 1px 3px rgba(16, 24, 40, .07); }
+.dskm-card--off { background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #f4f5f7) 55%, var(--dsw-alias-bg-layer-1, #fff)); }
+.dskm-card--off .dskm-cardName { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-card--off .dskm-cardDesc { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-card--invalid { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 38%, var(--dsw-alias-border-l2, #e5e7eb)); }
+.dskm-card--shadowed { border-style: dashed; }
+.dskm-card--open { border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 42%, var(--dsw-alias-border-l2, #e5e7eb)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 9%, transparent); }
+.dskm-cardTop { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dskm-cardTitle { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.dskm-cardName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 12.5px; line-height: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dskm-cardWarn { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-cardDesc { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.dskm-cardDesc--invalid { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-cardTags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 19px; }
+.dskm-chip { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 5px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); color: var(--dsw-alias-label-secondary, #6b7280); font-size: 11px; line-height: 19px; white-space: nowrap; }
+.dskm-chip--muted { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-chip--warn { color: var(--dsw-alias-state-warn-primary, #b45309); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 10%, transparent); }
+.dskm-cardUsage { margin-left: auto; font-size: 11px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dskm-cardUsage--never { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-cardFoot { display: flex; align-items: center; gap: 12px; margin-top: 1px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+
+/* Switch: the enable/disable control. */
+.dskm-switch { position: relative; flex: none; width: 30px; height: 18px; padding: 0; border: none; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8b93a1) 45%, var(--dsw-alias-bg-layer-2, #f4f5f7)); cursor: pointer; transition: background-color .16s ease, opacity .16s ease; }
+.dskm-switch--on { background: var(--dsw-alias-brand-primary, #4f6ef7); }
+.dskm-switch--busy { opacity: .55; cursor: progress; }
+.dskm-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
+.dskm-switchKnob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(16, 24, 40, .3); transition: transform .16s ease; }
+.dskm-switch--on .dskm-switchKnob { transform: translateX(12px); }
+
+/* Text links and buttons. */
+.dskm-link { appearance: none; border: none; background: none; padding: 0; font: inherit; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; text-decoration: none; }
+.dskm-link:hover { color: var(--dsw-alias-label-primary, #1f2328); text-decoration: underline; text-underline-offset: 2px; }
+.dskm-link:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; border-radius: 3px; }
+.dskm-link--danger { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-link--danger:hover { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-push { margin-left: auto; }
+.dskm-confirm { display: inline-flex; align-items: center; gap: 8px; }
 .dskm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 13px; border-radius: 7px; border: 1px solid transparent; font: inherit; font-size: 12.5px; line-height: 18px; cursor: pointer; white-space: nowrap; transition: background-color .14s ease, border-color .14s ease, opacity .14s ease; }
 .dskm-btn:disabled { cursor: default; opacity: .5; }
 .dskm-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
@@ -1794,112 +2133,130 @@ window.__ModuleLoader__.load({
 .dskm-iconBtn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; }
 .dskm-iconBtn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .08)); color: var(--dsw-alias-label-primary, #1f2328); }
 .dskm-iconBtn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
-/* Dashboard: a usage surface, not a list — icon figures, a plotted chart
-   with a real baseline, and a breakdown table. */
+
+/* The expanded model-view panel inside a card. */
+.dskm-model { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-catalog { display: flex; flex-direction: column; gap: 4px; }
+.dskm-catalogLine { margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); overflow-wrap: anywhere; }
+.dskm-budget { display: flex; flex-direction: column; gap: 4px; }
+.dskm-budgetTrack { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8b93a1) 22%, transparent); overflow: hidden; }
+.dskm-budgetFill { height: 100%; border-radius: 2px; background: var(--dsw-alias-brand-primary, #4f6ef7); }
+.dskm-budgetText { margin: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-hints { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.dskm-hint { position: relative; padding-left: 12px; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); overflow-wrap: anywhere; }
+.dskm-hint::before { content: ""; position: absolute; left: 2px; top: 7px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.dskm-hint--error { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-hint--warn { color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-hint--info { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-modelNote { margin: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+
+/* Status lines. */
+.dskm-notice { padding: 7px 11px; border-radius: 8px; font-size: 12px; line-height: 18px; }
+.dskm-notice--ok { background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #067647) 9%, transparent); color: var(--dsw-alias-state-success-primary, #067647); }
+.dskm-notice--error { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 8%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-notice--warn { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 10%, transparent); color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-loading { padding: 14px 0; font-size: 12.5px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-errorBox { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border-radius: 9px; background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 7%, transparent); }
+.dskm-errorText { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary, #dc2626); overflow-wrap: anywhere; }
+.dskm-empty { display: flex; align-items: center; gap: 16px; padding: 26px 20px; border-radius: 11px; border: 1px dashed var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-emptyText { display: flex; flex-direction: column; gap: 3px; flex: 1 1 auto; }
+.dskm-emptyTitle { margin: 0; font-size: 13px; line-height: 19px; font-weight: 600; }
+.dskm-emptyBody { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); overflow-wrap: anywhere; }
+.dskm-foot { margin: 2px 0 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
+
+/* Drop zone + hidden inputs. */
+.dskm-dropzone { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 18px; border-radius: 11px; border: 1.5px dashed color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 40%, var(--dsw-alias-border-l2, #e5e7eb)); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 5%, transparent); text-align: center; }
+.dskm-hiddenInput { display: none; }
+
+/* Modal. */
+.dskm-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(17, 24, 39, .42); }
+.dskm-modal { display: flex; flex-direction: column; width: min(620px, 100%); max-height: min(78vh, 720px); border-radius: 13px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: 0 20px 48px rgba(16, 24, 40, .24), 0 0 0 1px rgba(16, 24, 40, .06); overflow: hidden; }
+.dskm-modalHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-modalTitle { margin: 0; font-size: 13.5px; line-height: 20px; font-weight: 600; }
+.dskm-modalBody { display: flex; flex-direction: column; gap: 12px; padding: 15px 16px; overflow-y: auto; }
+.dskm-modalFoot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-modalActions { display: flex; align-items: center; gap: 8px; }
+.dskm-modalHint { margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-field { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 18px; }
+.dskm-fieldLabel { flex: none; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-fieldValue { color: var(--dsw-alias-label-primary, #1f2328); overflow-wrap: anywhere; }
+.dskm-fileList { display: flex; flex-direction: column; gap: 0; max-height: 220px; overflow-y: auto; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-fileListHead { display: flex; justify-content: space-between; gap: 10px; padding: 7px 10px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-fileListName { overflow-wrap: anywhere; }
+.dskm-fileListSize { flex: none; font-variant-numeric: tabular-nums; }
+.dskm-fileListItem, .dskm-fileRow { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 12px; line-height: 18px; }
+.dskm-fileName { overflow-wrap: anywhere; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 11.5px; }
+.dskm-fileSize { flex: none; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; }
+.dskm-infoBox, .dskm-warnBox, .dskm-rejectBox { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; }
+.dskm-infoBox { background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-warnBox { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 9%, transparent); }
+.dskm-rejectBox { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 7%, transparent); }
+.dskm-warnText, .dskm-rejectText { margin: 0; font-size: 12px; line-height: 18px; }
+.dskm-warnText { color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-rejectTitle { margin: 0; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-rejectText { color: var(--dsw-alias-label-primary, #1f2328); overflow-wrap: anywhere; }
+.dskm-rejectHint { margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
+.dskm-check { display: flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); overflow-wrap: anywhere; }
+.dskm-previewBox { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.dskm-doc { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.dskm-path { display: block; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
+.dskm-pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-primary, #1f2328); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46vh; overflow-y: auto; }
+
+/* Dashboard: a usage surface, not a list. */
 .dskm-dash { display: flex; flex-direction: column; gap: 18px; padding: 4px 0 6px; }
 .dskm-dashHead { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .dskm-dashTitle { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); }
 .dskm-spans { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
-.dskm-span { font: inherit; font-size: 11.5px; line-height: 16px; height: 22px; padding: 0 9px; border: none; border-radius: 5px; background: transparent; color: var(--dsw-alias-label-secondary, #5c6570); cursor: pointer; white-space: nowrap; }
-.dskm-span:hover { color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-span--on { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; box-shadow: 0 0 0 .5px var(--dsw-alias-border-l3, rgba(0, 0, 0, .12)); }
-.dskm-span:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 1px; }
-
-.dskm-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); gap: 10px; }
-.dskm-figure { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 13px; border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); border: .5px solid var(--dsw-alias-border-l2, #e5e7eb); }
-.dskm-figureIcon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-figure--warn .dskm-figureIcon { color: var(--dsw-alias-state-warn-primary, #b45309); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 10%, transparent); }
-.dskm-figureBody { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.dskm-figureValue { font-size: 23px; line-height: 29px; font-weight: 600; letter-spacing: -.02em; color: var(--dsw-alias-label-primary, #1f2328); font-variant-numeric: tabular-nums; }
-.dskm-figure--warn .dskm-figureValue { color: var(--dsw-alias-state-warn-primary, #b45309); }
-.dskm-figureLabel { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-figureNote { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
-
+.dskm-span { appearance: none; border: none; background: transparent; font: inherit; font-size: 11.5px; line-height: 16px; padding: 4px 9px; border-radius: 5px; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; }
+.dskm-span--on { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2328); box-shadow: 0 1px 2px rgba(16, 24, 40, .1); }
+.dskm-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.dskm-figure { display: flex; flex-direction: column; gap: 5px; padding: 12px 13px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); }
+.dskm-figure--warn { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 30%, var(--dsw-alias-border-l2, #e5e7eb)); }
+.dskm-figureBody { display: flex; align-items: baseline; gap: 8px; }
+.dskm-figureIcon { display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-figureValue { font-size: 23px; line-height: 27px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.dskm-figureLabel { font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-figureNote { margin: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
 .dskm-chart { display: flex; flex-direction: column; gap: 6px; }
-.dskm-chartPlot { display: flex; gap: 8px; height: 108px; }
-.dskm-chartAxis { display: flex; flex-direction: column; justify-content: space-between; flex: none; width: 22px; text-align: right; }
-.dskm-tick { font-size: 10.5px; line-height: 12px; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; }
-.dskm-chartArea { position: relative; flex: 1; min-width: 0; }
-.dskm-gridline { position: absolute; left: 0; right: 0; height: 0; border-top: .5px dashed var(--dsw-alias-border-l2, #e5e7eb); }
-.dskm-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; }
-.dskm-barSlot { position: relative; flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
-.dskm-bar { display: block; width: 100%; border-radius: 2px 2px 0 0; background: var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-chartPlot { position: relative; height: 118px; padding-left: 26px; }
+.dskm-chartAxis { position: absolute; top: 0; bottom: 0; left: 0; width: 26px; display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+.dskm-tick { font-size: 10px; line-height: 12px; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; padding-right: 5px; }
+.dskm-chartArea { position: absolute; inset: 0 0 0 26px; }
+.dskm-gridline { position: absolute; left: 0; right: 0; height: 1px; background: var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-baseline { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-bars { position: absolute; inset: 0 0 1px 0; display: flex; align-items: flex-end; gap: 2px; }
+.dskm-barSlot { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; height: 100%; }
+.dskm-bar { width: 100%; min-height: 1px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 32%, transparent); }
 .dskm-bar--on { background: var(--dsw-alias-brand-primary, #4f6ef7); }
-.dskm-baseline { position: absolute; left: 0; right: 0; bottom: 0; height: 0; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
-.dskm-chartFoot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-left: 30px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
-
-.dskm-table { display: flex; flex-direction: column; }
-.dskm-tableHead, .dskm-tableRow { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px 84px; align-items: baseline; gap: 8px; }
-.dskm-tableHead { padding: 0 0 6px; border-bottom: .5px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
-.dskm-tableRow { padding: 7px 0; border-bottom: .5px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 12px; line-height: 18px; }
-.dskm-tableRow:last-child { border-bottom: none; }
-.dskm-tableRow:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .03)); }
-.dskm-tableName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-colNum { text-align: right; color: var(--dsw-alias-label-secondary, #6b7280); font-variant-numeric: tabular-nums; }
+.dskm-chartFoot { display: flex; justify-content: space-between; gap: 10px; padding-left: 26px; font-size: 10.5px; line-height: 15px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-table { display: flex; flex-direction: column; border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); overflow: hidden; }
+.dskm-tableHead, .dskm-tableRow { display: grid; grid-template-columns: minmax(0, 1.5fr) 64px 64px 64px 72px; gap: 8px; align-items: center; padding: 7px 11px; }
+.dskm-tableHead { background: var(--dsw-alias-bg-layer-2, #f4f5f7); font-size: 10.5px; line-height: 15px; text-transform: uppercase; letter-spacing: .04em; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-tableRow { border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 12px; line-height: 18px; }
+.dskm-tableName { overflow-wrap: anywhere; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 11.5px; }
+.dskm-colName { min-width: 0; }
+.dskm-colNum { font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary, #6b7280); }
 .dskm-colNum--lead { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
-.dskm-colLast { text-align: right; color: var(--dsw-alias-label-tertiary, #8b93a1); white-space: nowrap; }
-.dskm-tableEmpty { margin: 10px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-colLast { font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #8b93a1); font-size: 11px; }
+.dskm-tableEmpty { margin: 0; padding: 12px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
 .dskm-idle { display: flex; align-items: baseline; gap: 7px; margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
-.dskm-diag { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 0; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 7%, transparent); }
-.dskm-diagTitle { font-size: 12px; color: var(--dsw-alias-state-warn-primary, #b45309); }
-.dskm-diagText { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-diag { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-diagTitle { margin: 0; font-size: 11px; line-height: 16px; font-weight: 600; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-diagText { margin: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
 
-.dskm-rowMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 13px 18px; border-bottom: 1px solid var(--dsw-alias-border-l2, #e5e7eb); transition: background-color .12s ease; }
-.dskm-row:hover .dskm-rowMain { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .03)); }
-.dskm-rowHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-.dskm-name { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -.005em; color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dskm-rowActions { display: inline-flex; align-items: center; gap: 10px; flex: none; }
-.dskm-flag { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); white-space: nowrap; }
-.dskm-flag::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
-.dskm-desc { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-secondary, #6b7280); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; max-width: 86ch; }
-.dskm-desc--invalid { color: var(--dsw-alias-state-error-primary, #dc2626); }
-.dskm-rowFoot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
-.dskm-path { display: block; flex: 1 1 auto; min-width: 0; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 10.5px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dskm-provenance { display: inline-flex; align-items: baseline; gap: 8px; flex: none; font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
-.dskm-provenanceNote { color: var(--dsw-alias-label-tertiary, #8b93a1); }
-.dskm-provenanceNote--warn { color: var(--dsw-alias-state-warn-primary, #b45309); }
-.dskm-confirm { display: inline-flex; align-items: center; gap: 8px; }
-.dskm-link { font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, #8b93a1); background: none; border: none; padding: 0; cursor: pointer; white-space: nowrap; transition: color .1s ease; }
-.dskm-row:hover .dskm-link, .dskm-link[aria-expanded="true"] { color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-link:hover { color: var(--dsw-alias-brand-primary, #4f6ef7); }
-.dskm-link--danger:hover { color: var(--dsw-alias-state-error-primary, #dc2626); }
-.dskm-link:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; border-radius: 3px; }
+@media (max-width: 560px) {
+.dskm-headActions { width: 100%; }
+.dskm-toolbar { gap: 8px; }
+.dskm-search { max-width: none; flex-basis: 100%; }
+.dskm-count { margin-left: 0; }
+.dskm-grid { grid-template-columns: 1fr; }
+.dskm-empty { flex-direction: column; align-items: flex-start; }
+.dskm-tableHead, .dskm-tableRow { grid-template-columns: minmax(0, 1fr) 48px 48px 60px; }
+}
+@media (prefers-reduced-motion: reduce) {
+.dskm-btn, .dskm-iconBtn, .dskm-tab, .dskm-filterBtn, .dskm-switch, .dskm-switchKnob, .dskm-card { transition: none; }
+}
 
-.dskm-dropzone { position: fixed; inset: 16px; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; border: 1.5px dashed var(--dsw-alias-brand-primary, #4f6ef7); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #fff) 92%, transparent); color: var(--dsw-alias-brand-primary, #4f6ef7); font-size: 13px; pointer-events: none; }
-.dskm-hiddenInput { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.dskm-overlay { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(15, 17, 21, .42); backdrop-filter: blur(2px); }
-.dskm-modal { display: flex; flex-direction: column; gap: 12px; width: min(600px, 94vw); max-height: min(78vh, 720px); padding: 16px 18px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); border: .5px solid var(--dsw-alias-border-l4, rgba(0, 0, 0, .14)); box-shadow: var(--dsw-shadow-lv3, 0 24px 60px rgba(15, 17, 21, .26)); overflow: hidden; }
-.dskm-modalHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.dskm-modalTitle { margin: 0; font-size: 14.5px; line-height: 21px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dskm-modalBody { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; padding-right: 2px; }
-.dskm-modalHint { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-fileRow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-fileName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); overflow-wrap: anywhere; }
-.dskm-fileSize { flex: none; }
-.dskm-fileList { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-top: 8px; border-top: .5px solid var(--dsw-alias-border-l2, #e5e7eb); }
-.dskm-fileListHead { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b93a1); margin-bottom: 2px; }
-.dskm-fileListItem { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 11.5px; line-height: 17px; }
-.dskm-fileListName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); color: var(--dsw-alias-label-secondary, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dskm-fileListSize { flex: none; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; }
-.dskm-previewBox { display: flex; flex-direction: column; gap: 6px; border-radius: 10px; padding: 10px 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); }
-.dskm-field { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 19px; }
-.dskm-fieldLabel { flex: none; min-width: 84px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
-.dskm-fieldValue { min-width: 0; color: var(--dsw-alias-label-primary, #1f2328); overflow-wrap: anywhere; }
-.dskm-rejectBox { display: flex; flex-direction: column; gap: 4px; border-radius: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 7%, transparent); }
-.dskm-rejectTitle { font-size: 12.5px; color: var(--dsw-alias-state-error-primary, #dc2626); }
-.dskm-rejectText { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-rejectHint { margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
-.dskm-warnBox { display: flex; flex-direction: column; gap: 4px; border-radius: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 7%, transparent); font-size: 12.5px; color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-warnText { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
-.dskm-infoBox { display: flex; flex-direction: column; gap: 3px; border-radius: 10px; padding: 10px 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); font-size: 12.5px; color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-check { display: inline-flex; align-items: center; gap: 7px; margin-top: 4px; font-size: 12px; color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer; }
-.dskm-check input { accent-color: var(--dsw-alias-brand-primary, #4f6ef7); }
-.dskm-modalActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 2px; }
-.dskm-modalFoot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.dskm-doc { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.dskm-pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); color: var(--dsw-alias-label-primary, #1f2328); font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 12px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 52vh; }
-@media (max-width: 560px) { .dskm-headActions { width: 100%; } .dskm-rowHead { flex-wrap: wrap; } .dskm-rowActions { margin-left: auto; } .dskm-empty { flex-direction: column; align-items: flex-start; } }
-@media (prefers-reduced-motion: reduce) { .dskm-btn, .dskm-rowMain, .dskm-iconBtn { transition: none; } }
 `;
 
 		// --------------------------------------------------------------- apply
