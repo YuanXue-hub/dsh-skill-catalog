@@ -1,0 +1,1943 @@
+/**
+ * Browser half of the skills manager: a "Skills" panel in the left sidebar.
+ *
+ * The sidebar entry and the central panel share one id (`PANEL_ID`): the
+ * sidebar owns the icon button, the shell dispatches that id to `main`.
+ *
+ * Lists the agent skills the harness can see from the two user-level roots,
+ * lets the user upload `<name>.md` / `SKILL.md` documents (validated on the
+ * host before anything is written), previews a document, and deletes the
+ * skills this plugin installed. All host access goes through the same-origin
+ * JSON API registered by `index.js`.
+ *
+ * Written without JSX: the client bundle is loaded by the harness module
+ * loader, which evaluates this file as-is.
+ */
+
+window.__ModuleLoader__.load({
+	id: 'dsh-skill-catalog',
+	factory(require) {
+		const React = require('react');
+		const h = React.createElement;
+		const { useCallback, useEffect, useRef, useState } = React;
+
+		const NS = 'skill-catalog';
+		const API_ROOT = 'dsh-skill-catalog';
+		const MAX_SKILL_BYTES = 512 * 1024;
+		/** Mirror of the host's MAX_SKILL_DIRECTORY_BYTES, for pre-flight checks. */
+		const MAX_SKILL_DIRECTORY_BYTES = 4 * 1024 * 1024;
+		/** Mirror of the host's MAX_SKILL_DIRECTORY_FILES. */
+		const MAX_SKILL_DIRECTORY_FILES = 200;
+		/** The document the harness looks for inside a directory-style skill. */
+		const SKILL_DOCUMENT_NAME = 'SKILL.md';
+
+		/** Sidebar cell id and the `main` key the shell dispatches for it. */
+		const PANEL_ID = 'skill-catalog';
+		/** Position among the sidebar panel icons (scratchpad is 30). */
+		const PANEL_ORDER = 40;
+
+		/** localStorage key for the dashboard span choice. */
+		const SPAN_KEY = 'dsh.skill-catalog.span';
+
+		/** @type {Record<string, string>} */
+		const EN = {
+			nav: 'Skills',
+			title: 'Skills',
+			subtitle: 'Skills this machine offers the assistant — with real load counts from session logs. Drop a SKILL.md to add your own.',
+			refresh: 'Refresh',
+			uploadBtn: 'Upload skill',
+			uploadFolderBtn: 'Upload folder',
+			loadingLabel: 'Loading skills…',
+			emptyTitle: 'No skills installed yet',
+			emptyBody: 'Upload a Markdown skill file, or drop one on this page.',
+			retry: 'Try again',
+			loadError: 'Could not load skills.',
+			installRoot: 'Installed into {path}',
+			badgeReadonly: 'Read-only',
+			badgeModelOff: 'Model cannot invoke',
+			badgeUserOff: 'Not user invocable',
+			badgeShadowed: 'Shadowed',
+			deleteSkill: 'Delete',
+			confirmDelete: 'Confirm delete',
+			cancel: 'Cancel',
+			removing: 'Deleting…',
+			deletedNotice: 'Deleted "{name}".',
+			installedNotice: 'Installed "{name}".',
+			replacedNotice: 'Replaced "{name}".',
+			installFailed: 'Install failed.',
+			deleteFailed: 'Delete failed.',
+			previewClose: 'Close',
+			previewLoading: 'Loading…',
+			previewFailed: 'Could not read this document.',
+			uploadTitle: 'Upload a skill',
+			uploadHint: 'A Markdown file with a YAML frontmatter block. The file name does not matter: the skill is stored under the name inside it.',
+			uploadFolderTitle: 'Upload a skill folder',
+			uploadFolderHint: 'A folder containing SKILL.md at its root and any scripts, templates or assets it needs. The folder name does not matter: the skill is stored under the name inside SKILL.md.',
+			uploadParsing: 'Checking the file…',
+			uploadFolderParsing: 'Checking the folder…',
+			uploadRejected: 'This file cannot be installed yet.',
+			uploadFolderRejected: 'This folder cannot be installed yet.',
+			filesLabel: 'Files',
+			fileCount: '{count} file(s)',
+			directoryLabel: 'Folder',
+			fieldName: 'Name',
+			fieldDescription: 'Description',
+			fieldWhenToUse: 'When to use',
+			fieldModel: 'Model invocation',
+			fieldUser: 'User invocation',
+			fieldBody: 'Document size',
+			modelOn: 'allowed',
+			modelOff: 'disabled',
+			userOn: 'allowed',
+			userOff: 'disabled',
+			conflictTitle: 'A skill named "{name}" already exists',
+			conflictBody: 'Installing replaces the existing file.',
+			conflictOverwrite: 'Replace the existing skill',
+			shadowsTitle: 'This hides "{name}"',
+			shadowsBody: 'A read-only skill with the same name already exists; yours takes priority for new sessions.',
+			doInstall: 'Install',
+			installing: 'Installing…',
+			dropHere: 'Drop the skill file to upload',
+			errNetwork: 'Cannot reach the local host service. Try reloading the page.',
+			errHttp: 'The host answered with status {status}.',
+			errFileTooLarge: 'That file is larger than {limit}.',
+			errFolderTooLarge: 'That folder is larger than {limit}.',
+			errNotMarkdown: 'Choose a .md file.',
+			errReadFile: 'Could not read that file.',
+			errNoSkillMd: 'The folder must contain a SKILL.md at its root.',
+			errReadFolder: 'Could not read that folder.',
+			errEmptyFolder: 'The folder is empty.',
+			errGeneric: 'Something went wrong.',
+			reasonMissingFrontmatter: 'The file must start with a "---" frontmatter block.',
+			reasonInvalidYaml: 'The frontmatter is not valid YAML.',
+			reasonMissingName: 'The frontmatter needs a "name".',
+			reasonInvalidName: 'The name must be lowercase letters, digits and single hyphens (e.g. "pdf-report").',
+			reasonMissingDescription: 'The frontmatter needs a "description".',
+			reasonInvalidInvocation: 'The invocation flags must be booleans.',
+			reasonLegacyField: 'Use "disable-model-invocation" / "user-invocable" instead of the old field names.',
+			reasonTooLarge: 'The document is too large.',
+			reasonUnreadable: 'The file could not be read.',
+			reasonInvalidContent: 'The file content is not text.',
+			reasonMissing: 'The skill is invalid.',
+			reasonEmptyDirectory: 'The folder has no files.',
+			reasonTooManyFiles: 'The folder has too many files.',
+			reasonInvalidEntry: 'A file entry is missing a path or content.',
+			reasonInvalidPath: 'A file path escapes the skill folder or is absolute.',
+			reasonDuplicatePath: 'The same file path appears more than once.',
+			reasonFileTooLarge: 'A file inside the folder is too large.',
+			reasonDirectoryTooLarge: 'The folder is too large.',
+			reasonMissingSkillMd: 'The folder must contain a SKILL.md at its root.',
+			sourceUserDsh: 'Personal',
+			sourceUserAgents: 'Shared agents',
+			sourceBundled: 'Bundled',
+			sourceCustom: 'Custom',
+			sourceWorkspace: 'Workspace: {name}',
+			catalogHeading: 'Model view',
+			previewSource: 'Source',
+			budgetUsed: '{used} of 500 characters',
+			modelReady: 'Nothing to fix here.',
+			usageLine: '{calls}, {when}',
+			dashboardHeading: 'Skill usage',
+			figureLoads: 'Loads',
+			figureModel: 'Chosen by model',
+			figureGesture: 'Typed by you',
+			figureIdle: 'Never loaded',
+			figureNoLoads: 'nothing recorded yet',
+			figureShare: '{percent}% of all loads',
+			figureGestureNote: 'from /name in a prompt',
+			figureIdleNote: 'installed but never used',
+			figureIdleClean: 'every skill has been used',
+			activityRange: 'back to {from}',
+			activityAria: '{count} skill loads recorded on this machine',
+			activityDay: '{day}: {count}',
+			spanLabel: 'Chart span',
+			spanSeven: '7 days',
+			spanThirty: '30 days',
+			spanNinety: '90 days',
+			figureActiveDays: '{count} active days',
+			chartDensity: '{active} of {total} days had a load',
+			columnSkill: 'Skill',
+			columnLoads: 'Loads',
+			columnModel: 'Model',
+			columnGesture: 'Typed',
+			columnLast: 'Last',
+			tableNoLoads: 'No skill has been loaded yet. Ask for a task a skill covers, and check whether the model reaches for it.',
+			idleLine: 'Never loaded: {names}',
+			usageNever: 'Never loaded',
+			usageCalls: 'Loaded {count}×',
+			usageCallsOne: 'Loaded once',
+			usageToday: 'today',
+			usageYesterday: 'yesterday',
+			usageDaysAgo: '{count} days ago',
+			usageUnknown: 'No session history',
+			hintDescriptionMissing: 'Description is empty — the model cannot tell when to use it.',
+			hintDescriptionShort: 'Only {count} characters. Name a concrete situation.',
+			hintDescriptionNoTrigger: 'No trigger condition. Say when it applies.',
+			hintDescriptionTruncated: '{count} characters — the model sees only the first 497.',
+			hintWhenToUseMissing: 'No whenToUse line; adding one sharpens the trigger.',
+			hintBodyThin: 'Only {count} characters of instructions.',
+			closeCatalog: 'Close',
+			diagTitle: 'Session log scan issue',
+			diagNoZstd: 'This runtime cannot read the compressed session logs (zstd support is missing). Statistics stay empty until the host runs on Node ≥ 22.2.0.',
+			diagDecodeError: 'A session log could not be decoded: {error}',
+			diagFailedFiles: '{count} session file(s) could not be read and were skipped.',
+		};
+
+		/** @type {Record<string, string>} */
+		const ZH = {
+			nav: '技能',
+			title: '技能',
+			subtitle: '本机提供给助手的全部技能，附带会话日志里的真实加载次数。拖入 SKILL.md 即可添加。',
+			refresh: '刷新',
+			uploadBtn: '上传技能',
+			uploadFolderBtn: '上传文件夹',
+			loadingLabel: '正在加载技能…',
+			emptyTitle: '还没有安装技能',
+			emptyBody: '上传一个 Markdown 技能文件，或直接把它拖到这个页面。',
+			retry: '重试',
+			loadError: '加载技能失败。',
+			installRoot: '安装位置：{path}',
+			badgeReadonly: '只读',
+			badgeModelOff: '模型不可调用',
+			badgeUserOff: '用户不可调用',
+			badgeShadowed: '被同名技能覆盖',
+			deleteSkill: '删除',
+			confirmDelete: '确认删除',
+			cancel: '取消',
+			removing: '正在删除…',
+			deletedNotice: '已删除「{name}」。',
+			installedNotice: '已安装「{name}」。',
+			replacedNotice: '已替换「{name}」。',
+			installFailed: '安装失败。',
+			deleteFailed: '删除失败。',
+			previewClose: '关闭',
+			previewLoading: '加载中…',
+			previewFailed: '无法读取这个文件。',
+			uploadTitle: '上传技能',
+			uploadHint: '带 YAML frontmatter 的 Markdown 文件。文件名不重要，技能会以文件里写的 name 保存。',
+			uploadFolderTitle: '上传技能文件夹',
+			uploadFolderHint: '一个根目录下包含 SKILL.md 的文件夹，以及它需要的脚本、模板或资源。文件夹名不重要，技能会以 SKILL.md 里写的 name 保存。',
+			uploadParsing: '正在检查文件…',
+			uploadFolderParsing: '正在检查文件夹…',
+			uploadRejected: '这个文件还不能安装。',
+			uploadFolderRejected: '这个文件夹还不能安装。',
+			filesLabel: '文件',
+			fileCount: '{count} 个文件',
+			directoryLabel: '文件夹',
+			fieldName: '名称',
+			fieldDescription: '描述',
+			fieldWhenToUse: '使用时机',
+			fieldModel: '模型调用',
+			fieldUser: '用户调用',
+			fieldBody: '文件大小',
+			modelOn: '允许',
+			modelOff: '已关闭',
+			userOn: '允许',
+			userOff: '已关闭',
+			conflictTitle: '已存在名为「{name}」的技能',
+			conflictBody: '安装会覆盖已有的那个文件。',
+			conflictOverwrite: '覆盖已有技能',
+			shadowsTitle: '会遮蔽「{name}」',
+			shadowsBody: '只读目录里已有同名技能，新会话会优先使用你的这个。',
+			doInstall: '安装',
+			installing: '正在安装…',
+			dropHere: '松开即可上传技能文件',
+			errNetwork: '无法连接本机服务，请刷新页面后重试。',
+			errHttp: '本机服务返回状态 {status}。',
+			errFileTooLarge: '文件超过 {limit}。',
+			errFolderTooLarge: '文件夹超过 {limit}。',
+			errNotMarkdown: '请选择 .md 文件。',
+			errReadFile: '无法读取这个文件。',
+			errNoSkillMd: '文件夹根目录必须包含 SKILL.md。',
+			errReadFolder: '无法读取这个文件夹。',
+			errEmptyFolder: '文件夹是空的。',
+			errGeneric: '出现了问题。',
+			reasonMissingFrontmatter: '文件必须以 "---" 开头的 frontmatter 块开始。',
+			reasonInvalidYaml: 'frontmatter 不是合法的 YAML。',
+			reasonMissingName: 'frontmatter 里缺少 name。',
+			reasonInvalidName: 'name 只能用小写字母、数字和单个连字符（例如 "pdf-report"）。',
+			reasonMissingDescription: 'frontmatter 里缺少 description。',
+			reasonInvalidInvocation: '调用开关必须是布尔值。',
+			reasonLegacyField: '请改用 "disable-model-invocation" / "user-invocable"，旧的字段名已不再支持。',
+			reasonTooLarge: '文件太大了。',
+			reasonUnreadable: '无法读取这个文件。',
+			reasonInvalidContent: '文件内容不是文本。',
+			reasonMissing: '技能内容不合法。',
+			reasonEmptyDirectory: '文件夹里没有文件。',
+			reasonTooManyFiles: '文件夹里文件太多。',
+			reasonInvalidEntry: '某个文件缺少路径或内容。',
+			reasonInvalidPath: '某个文件路径逃逸出了技能目录或是绝对路径。',
+			reasonDuplicatePath: '同一个文件路径出现了多次。',
+			reasonFileTooLarge: '文件夹里某个文件太大。',
+			reasonDirectoryTooLarge: '文件夹太大。',
+			reasonMissingSkillMd: '文件夹根目录必须包含 SKILL.md。',
+			sourceUserDsh: '个人',
+			sourceUserAgents: '共享 agents',
+			sourceBundled: '内置',
+			sourceCustom: '自定义',
+			sourceWorkspace: '工作区：{name}',
+			catalogHeading: '模型视角',
+			previewSource: '原文',
+			budgetUsed: '已用 {used} / 500 字符',
+			modelReady: '这项没有需要修复的地方。',
+			usageLine: '{calls}，{when}',
+			dashboardHeading: '技能命中',
+			figureLoads: '加载次数',
+			figureModel: '模型主动选中',
+			figureGesture: '你手动调用',
+			figureIdle: '从未加载',
+			figureNoLoads: '还没有记录',
+			figureShare: '占全部加载 {percent}%',
+			figureGestureNote: '来自提示里的 /name',
+			figureIdleNote: '已安装但没被用过',
+			figureIdleClean: '每个技能都被用过',
+			activityRange: '回溯到{from}',
+			activityAria: '本机记录的 {count} 次技能加载',
+			activityDay: '{day}：{count}',
+			spanLabel: '统计区间',
+			spanSeven: '7 天',
+			spanThirty: '30 天',
+			spanNinety: '90 天',
+			figureActiveDays: '{count} 天有加载',
+			chartDensity: '{total} 天里有 {active} 天有加载',
+			columnSkill: '技能',
+			columnLoads: '加载',
+			columnModel: '模型',
+			columnGesture: '手动',
+			columnLast: '最近',
+			tableNoLoads: '还没有任何技能被加载。用一个技能覆盖的任务试试，看看模型会不会主动选它。',
+			idleLine: '从未加载：{names}',
+			usageNever: '从未加载',
+			usageCalls: '已加载 {count} 次',
+			usageCallsOne: '已加载 1 次',
+			usageToday: '今天',
+			usageYesterday: '昨天',
+			usageDaysAgo: '{count} 天前',
+			usageUnknown: '无会话记录',
+			hintDescriptionMissing: '描述为空——模型无法判断何时使用它。',
+			hintDescriptionShort: '只有 {count} 个字符。请写明具体使用场景。',
+			hintDescriptionNoTrigger: '没有触发条件。请说明什么情况下使用。',
+			hintDescriptionTruncated: '{count} 个字符——模型只能看到前 497 个。',
+			hintWhenToUseMissing: '没有 whenToUse，补充后能提高命中率。',
+			hintBodyThin: '指令只有 {count} 个字符。',
+			closeCatalog: '关闭',
+			diagTitle: '会话日志扫描异常',
+			diagNoZstd: '当前运行时无法读取压缩的会话日志（缺少 zstd 支持）。在宿主进程升级到 Node ≥ 22.2.0 之前，统计数据将一直为空。',
+			diagDecodeError: '某个会话日志无法解码：{error}',
+			diagFailedFiles: '有 {count} 个会话文件无法读取，已跳过。',
+		};
+
+		/** Filled in by `apply`; kept outside React so helpers can translate too. */
+		const bridge = {
+			/** @type {(key: string) => string} */
+			translate: (key) => key,
+			/** @type {(listener: () => void) => (() => void) | undefined} */
+			subscribe: () => undefined,
+		};
+
+		/**
+		 * @param {string} key
+		 * @param {Record<string, string | number>} [vars]
+		 * @returns {string}
+		 */
+		function t(key, vars) {
+			let value;
+			try {
+				value = bridge.translate(key);
+			} catch {
+				value = key;
+			}
+			const text = typeof value === 'string' && value !== '' ? value : key;
+			if (vars === undefined) {
+				return text;
+			}
+			return text.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match));
+		}
+
+		/** Re-render this subtree whenever the active locale changes. */
+		function useLocale() {
+			const [, bump] = React.useReducer((count) => count + 1, 0);
+			useEffect(() => {
+				const unsubscribe = bridge.subscribe(bump);
+				return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+			}, []);
+		}
+
+		/**
+		 * @param {string} path
+		 * @returns {string}
+		 */
+		function endpoint(path) {
+			return new URL(`${API_ROOT}/${path}`, document.baseURI).href;
+		}
+
+		/**
+		 * @param {'GET' | 'POST' | 'DELETE'} method
+		 * @param {string} path
+		 * @param {unknown} [payload]
+		 * @returns {Promise<{ ok: boolean, status: number, data?: any, code?: string, message?: string }>}
+		 */
+		async function api(method, path, payload) {
+			/** @type {RequestInit} */
+			const init = { method, credentials: 'same-origin', cache: 'no-store', headers: {} };
+			if (payload !== undefined) {
+				init.headers = { 'content-type': 'application/json' };
+				init.body = JSON.stringify(payload);
+			}
+			let response;
+			try {
+				response = await fetch(endpoint(path), init);
+			} catch (error) {
+				return { ok: false, status: 0, code: 'network', message: error instanceof Error ? error.message : String(error) };
+			}
+			const text = await response.text().catch(() => '');
+			let data;
+			if (text !== '') {
+				try {
+					data = JSON.parse(text);
+				} catch {
+					data = undefined;
+				}
+			}
+			if (data !== undefined && data !== null && typeof data === 'object') {
+				return {
+					ok: response.ok && data.ok !== false,
+					status: response.status,
+					data,
+					code: typeof data.code === 'string' ? data.code : undefined,
+					message: typeof data.message === 'string' ? data.message : undefined,
+				};
+			}
+			return { ok: response.ok, status: response.status, code: response.ok ? 'unexpected' : `http-${response.status}` };
+		}
+
+		/**
+		 * @param {{ status: number, code?: string, message?: string }} result
+		 * @returns {string}
+		 */
+		function describe(result) {
+			if (result.code === 'network') {
+				return t('errNetwork');
+			}
+			if (result.message !== undefined && result.message !== '') {
+				return result.message;
+			}
+			if (result.status > 0) {
+				return t('errHttp', { status: result.status });
+			}
+			return t('errGeneric');
+		}
+
+		/**
+		 * @param {number} bytes
+		 * @returns {string}
+		 */
+		function formatBytes(bytes) {
+			if (!Number.isFinite(bytes) || bytes < 0) {
+				return '—';
+			}
+			if (bytes < 1024) {
+				return `${bytes} B`;
+			}
+			if (bytes < 1024 * 1024) {
+				return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+			}
+			return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+		}
+
+		/**
+		 * Walk every file reachable from a dropped DataTransferItem or an
+		 * `<input webkitdirectory>`. Returns a flat list of `{ path, file }`
+		 * where `path` is relative to the dropped folder root.
+		 *
+		 * Uses the File System Access API (`webkitGetAsEntry`) when available so
+		 * nested directories are traversed; falls back to the flat `FileList`
+		 * from a directory input otherwise.
+		 *
+		 * @param {DataTransferItemList | FileList | null} items
+		 * @returns {Promise<{ path: string, file: File }[]>}
+		 */
+		async function collectDroppedFiles(items) {
+			if (items === null || items === undefined) {
+				return [];
+			}
+			/** @type {{ path: string, file: File }[]} */
+			const out = [];
+			/** @type {Promise<void>[]} */
+			const tasks = [];
+
+			/** @param {FileSystemEntry} entry @param {string} prefix */
+			function traverse(entry, prefix) {
+				return new Promise((resolve) => {
+					if (entry.isFile) {
+						/** @type {FileSystemFileEntry} */ (entry).file(
+							(file) => {
+								out.push({ path: prefix + entry.name, file });
+								resolve();
+							},
+							() => resolve(),
+						);
+						return;
+					}
+					if (entry.isDirectory) {
+						const reader = /** @type {FileSystemDirectoryEntry} */ (entry).createReader();
+						const readBatch = () => {
+							reader.readEntries(
+								(entries) => {
+									if (entries.length === 0) {
+										resolve();
+										return;
+									}
+									Promise.all(entries.map((child) => traverse(child, prefix + entry.name + '/'))).then(readBatch);
+								},
+								() => resolve(),
+							);
+						};
+						readBatch();
+					}
+				});
+			}
+
+			const isItemList = typeof DataTransferItemList !== 'undefined' && items instanceof DataTransferItemList;
+			if (isItemList) {
+				for (let i = 0; i < items.length; i += 1) {
+					const item = /** @type {DataTransferItemList} */ (items)[i];
+					const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+					if (entry !== null) {
+						tasks.push(traverse(entry, ''));
+					} else if (item.kind === 'file') {
+						const file = item.getAsFile();
+						if (file !== null) {
+							out.push({ path: file.webkitRelativePath || file.name, file });
+						}
+					}
+				}
+			} else {
+				const list = /** @type {FileList} */ (items);
+				for (let i = 0; i < list.length; i += 1) {
+					const file = list[i];
+					out.push({ path: file.webkitRelativePath || file.name, file });
+				}
+			}
+
+			await Promise.all(tasks);
+			return out;
+		}
+
+		/**
+		 * Read a list of dropped files into the `{ path, content }` shape the
+		 * host expects. Rejects files above the per-file limit and stops if the
+		 * cumulative directory size exceeds the cap.
+		 *
+		 * @param {{ path: string, file: File }[]} files
+		 * @returns {Promise<{ ok: true, files: { path: string, content: string }[], totalBytes: number }
+		 *   | { ok: false, reason: string }>}
+		 */
+		async function readDirectoryFiles(files) {
+			if (files.length === 0) {
+				return { ok: false, reason: 'empty-directory' };
+			}
+			if (files.length > MAX_SKILL_DIRECTORY_FILES) {
+				return { ok: false, reason: 'too-many-files' };
+			}
+			/** @type {{ path: string, content: string }[]} */
+			const out = [];
+			let total = 0;
+			for (const { path, file } of files) {
+				if (file.size > MAX_SKILL_BYTES) {
+					return { ok: false, reason: 'file-too-large' };
+				}
+				total += file.size;
+				if (total > MAX_SKILL_DIRECTORY_BYTES) {
+					return { ok: false, reason: 'directory-too-large' };
+				}
+				let content;
+				try {
+					content = await file.text();
+				} catch {
+					return { ok: false, reason: 'unreadable' };
+				}
+				out.push({ path, content });
+			}
+			return { ok: true, files: out, totalBytes: total };
+		}
+
+		/**
+		 * The relative path of a dropped file, with the folder root stripped so
+		 * `SKILL.md` at the root of the dropped folder maps to `SKILL.md`.
+		 *
+		 * @param {string} rawPath
+		 * @returns {string}
+		 */
+		function relativeSkillPath(rawPath) {
+			const parts = rawPath.replace(/\\/g, '/').split('/').filter((part) => part !== '');
+			if (parts.length <= 1) {
+				return parts.join('/');
+			}
+			return parts.slice(1).join('/');
+		}
+
+		/**
+		 * @param {string | undefined} source
+		 * @returns {string}
+		 */
+		function sourceLabel(source) {
+			if (typeof source === 'string' && source.startsWith('workspace-')) {
+				return t('sourceWorkspace', { name: source.slice('workspace-'.length) });
+			}
+			switch (source) {
+				case 'user-dsh':
+					return t('sourceUserDsh');
+				case 'user-agents':
+					return t('sourceUserAgents');
+				case 'bundled':
+					return t('sourceBundled');
+				case 'custom':
+					return t('sourceCustom');
+				default:
+					return source ?? '';
+			}
+		}
+
+		/**
+		 * @param {string | undefined} reason
+		 * @returns {string}
+		 */
+		function reasonLabel(reason) {
+			const keys = {
+				'missing-frontmatter': 'reasonMissingFrontmatter',
+				'invalid-yaml': 'reasonInvalidYaml',
+				'missing-name': 'reasonMissingName',
+				'invalid-name': 'reasonInvalidName',
+				'missing-description': 'reasonMissingDescription',
+				'invalid-invocation': 'reasonInvalidInvocation',
+				'legacy-field': 'reasonLegacyField',
+				'too-large': 'reasonTooLarge',
+				unreadable: 'reasonUnreadable',
+				'invalid-content': 'reasonInvalidContent',
+				'empty-directory': 'reasonEmptyDirectory',
+				'too-many-files': 'reasonTooManyFiles',
+				'invalid-entry': 'reasonInvalidEntry',
+				'invalid-path': 'reasonInvalidPath',
+				'duplicate-path': 'reasonDuplicatePath',
+				'file-too-large': 'reasonFileTooLarge',
+				'directory-too-large': 'reasonDirectoryTooLarge',
+				'missing-skill-md': 'reasonMissingSkillMd',
+			};
+			const key = reason === undefined ? undefined : keys[reason];
+			return key === undefined ? t('reasonMissing') : t(key);
+		}
+
+		/**
+		 * Localized text for one lint hint from the host.
+		 *
+		 * @param {{ code: string, severity: string, count?: number }} hint
+		 * @returns {string}
+		 */
+		function hintLabel(hint) {
+			switch (hint.code) {
+				case 'description-missing':
+					return t('hintDescriptionMissing');
+				case 'description-short':
+					return t('hintDescriptionShort', { count: hint.count ?? 0 });
+				case 'description-no-trigger':
+					return t('hintDescriptionNoTrigger');
+				case 'description-truncated':
+					return t('hintDescriptionTruncated', { count: hint.count ?? 0 });
+				case 'when-to-use-missing':
+					return t('hintWhenToUseMissing');
+				case 'body-thin':
+					return t('hintBodyThin', { count: hint.count ?? 0 });
+				default:
+					return hint.code;
+			}
+		}
+
+		/**
+		 * Relative day label for a last-loaded timestamp.
+		 *
+		 * @param {number} lastTime epoch milliseconds
+		 * @returns {string}
+		 */
+		function relativeWhen(lastTime) {
+			if (!Number.isFinite(lastTime) || lastTime <= 0) {
+				return t('usageUnknown');
+			}
+			const elapsedDays = Math.floor((Date.now() - lastTime) / 86_400_000);
+			if (elapsedDays <= 0) {
+				return t('usageToday');
+			}
+			if (elapsedDays === 1) {
+				return t('usageYesterday');
+			}
+			return t('usageDaysAgo', { count: elapsedDays });
+		}
+
+		/**
+		 * How often a skill has actually been loaded, in words rather than a
+		 * metadata string, so it reads as a fact instead of a field row.
+		 *
+		 * @param {{ calls: number, lastTime: number } | null | undefined} usage
+		 * @returns {string}
+		 */
+		function usageLabel(usage) {
+			if (usage === null || usage === undefined || !Number.isFinite(usage.calls) || usage.calls <= 0) {
+				return t('usageNever');
+			}
+			const calls = usage.calls === 1 ? t('usageCallsOne') : t('usageCalls', { count: usage.calls });
+			return t('usageLine', { calls, when: relativeWhen(usage.lastTime) });
+		}
+
+		// ---------------------------------------------------------------- icons
+
+		/** @param {{ size?: number }} props */
+		function IconClose(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }),
+			);
+		}
+
+		/** @param {{ size?: number }} props */
+		function IconUpload(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M8 10.5V2.5m0 0L4.8 5.7M8 2.5l3.2 3.2', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+				h('path', { d: 'M2.75 10v2.25c0 .55.45 1 1 1h8.5c.55 0 1-.45 1-1V10', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+			);
+		}
+
+		/** @param {{ size?: number }} props */
+		function IconRefresh(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M13 8a5 5 0 1 1-1.6-3.7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+				h('path', { d: 'M13.2 2.4v2.9H10.3', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+			);
+		}
+
+		/** A folder, for the directory-style upload. */
+		/** @param {{ size?: number }} props */
+		function IconFolder(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M1.75 4.2c0-.5.4-.9.9-.9h3.1l1.3 1.6h6.3c.5 0 .9.4.9.9v6.1c0 .5-.4.9-.9.9H2.65c-.5 0-.9-.4-.9-.9V4.2z', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' }),
+			);
+		}
+
+		/** @param {{ size?: number }} props */
+		function IconLoad(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M8 1.9v7.2', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+				h('path', { d: 'M4.9 6.2 8 9.3l3.1-3.1', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+				h('path', { d: 'M2.6 11.6v1.2c0 .5.4.9.9.9h9c.5 0 .9-.4.9-.9v-1.2', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+			);
+		}
+
+		/** The model chose the skill: a small spark, matching the catalog's voice. */
+		/** @param {{ size?: number }} props */
+		function IconModelSpark(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M8 1.9l1.4 3.6 3.6 1.4-3.6 1.4L8 12l-1.4-3.7L3 6.9l3.6-1.4L8 1.9z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+			);
+		}
+
+		/** A person typed `/name`. */
+		/** @param {{ size?: number }} props */
+		function IconGesture(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M2.4 3.6h11.2c.5 0 .9.4.9.9v6.6c0 .5-.4.9-.9.9H6.6L3.4 13.4v-2H2.4c-.5 0-.9-.4-.9-.9V4.5c0-.5.4-.9.9-.9z', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' }),
+				h('path', { d: 'M6.5 7.1l1.5 1.4-1.5 1.4', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+				h('path', { d: 'M9.6 9.9h2.1', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+			);
+		}
+
+		/** Installed, never loaded. */
+		/** @param {{ size?: number }} props */
+		function IconIdle(props) {
+			const size = props.size ?? 16;
+			return h(
+				'svg',
+				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('circle', { cx: 8, cy: 8, r: 5.6, stroke: 'currentColor', strokeWidth: 1.4 }),
+				h('path', { d: 'M8 4.9V8l2.1 1.6', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+			);
+		}
+
+		// ------------------------------------------------------------------ ui
+
+		/**
+		 * Sidebar cell icon: the same stacked layers as `icon.svg`.
+		 *
+		 * @param {{ size?: number, active?: boolean }} props
+		 */
+		function SidebarIcon(props) {
+			const size = typeof props.size === 'number' && props.size > 0 ? props.size : 18;
+			return h(
+				'svg',
+				{
+					width: size,
+					height: size,
+					viewBox: '0 0 24 24',
+					fill: 'none',
+					stroke: 'currentColor',
+					strokeWidth: 1.7,
+					strokeLinecap: 'round',
+					strokeLinejoin: 'round',
+					'aria-hidden': 'true',
+					focusable: 'false',
+					style: { display: 'block' },
+				},
+				h('path', { d: 'M12 3.4 20.2 7.4 12 11.4 3.8 7.4z' }),
+				h('path', { d: 'M4.6 11.4 12 15.1l7.4-3.7' }),
+				h('path', { d: 'M4.6 15.2 12 18.9l7.4-3.7' }),
+			);
+		}
+
+		/**
+		 * @param {{ title: string, onClose: () => void, children?: React.ReactNode, footer?: React.ReactNode }} props
+		 */
+		function Modal(props) {
+			useEffect(() => {
+				const onKeyDown = (event) => {
+					if (event.key === 'Escape') {
+						event.stopPropagation();
+						props.onClose();
+					}
+				};
+				document.addEventListener('keydown', onKeyDown);
+				return () => document.removeEventListener('keydown', onKeyDown);
+			}, [props.onClose]);
+
+			return h(
+				'div',
+				{
+					className: 'dskm-overlay',
+					role: 'presentation',
+					onMouseDown: (event) => {
+						if (event.target === event.currentTarget) {
+							props.onClose();
+						}
+					},
+				},
+				h(
+					'div',
+					{ className: 'dskm-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': props.title },
+					h(
+						'div',
+						{ className: 'dskm-modalHead' },
+						h('h3', { className: 'dskm-modalTitle' }, props.title),
+						h('button', { type: 'button', className: 'dskm-iconBtn', onClick: props.onClose, 'aria-label': t('previewClose') }, h(IconClose, { size: 14 })),
+					),
+					h('div', { className: 'dskm-modalBody' }, props.children),
+					props.footer === undefined ? null : h('div', { className: 'dskm-modalFoot' }, props.footer),
+				),
+			);
+		}
+
+		/**
+		 * @param {{ label: string, value: string }} props
+		 */
+		function Field(props) {
+			return h(
+				'div',
+				{ className: 'dskm-field' },
+				h('span', { className: 'dskm-fieldLabel' }, props.label),
+				h('span', { className: 'dskm-fieldValue' }, props.value),
+			);
+		}
+
+		// --------------------------------------------------------------- panel
+
+		/**
+		 * The expanded model view under one ledger row.
+		 *
+		 * The description is the retrieval key: the harness hands the model one
+		 * line — `- `name`: description`, capped at 500 characters — and that
+		 * line alone decides whether the skill is ever loaded. Showing it back
+		 * verbatim, with the character budget it eats, is the one piece of
+		 * feedback this registry can give that a file listing cannot.
+		 *
+		 * @param {{ skill: any, hints: any[] }} props
+		 */
+		function ModelView(props) {
+			const catalogLine = typeof props.skill.lint?.catalogLine === 'string' ? props.skill.lint.catalogLine : '';
+			const descriptionLength = typeof props.skill.lint?.descriptionLength === 'number' ? props.skill.lint.descriptionLength : 0;
+			const ratio = Math.min(1, descriptionLength / 500);
+			return h(
+				'div',
+				{ className: 'dskm-model' },
+				catalogLine === ''
+					? null
+					: h(
+							'div',
+							{ className: 'dskm-catalog' },
+							h('code', { className: 'dskm-catalogLine' }, catalogLine),
+							h(
+								'div',
+								{ className: 'dskm-budget' },
+								h('span', { className: 'dskm-budgetTrack', 'aria-hidden': 'true' }, h('span', { className: 'dskm-budgetFill', style: { width: `${ratio * 100}%` } })),
+								h('span', { className: 'dskm-budgetText' }, t('budgetUsed', { used: descriptionLength })),
+							),
+						),
+				props.hints.length === 0
+					? h('p', { className: 'dskm-modelNote' }, t('modelReady'))
+					: h(
+							'ul',
+							{ className: 'dskm-hints' },
+							props.hints.map((hint, index) =>
+								h('li', { key: `${hint.code}:${index}`, className: `dskm-hint dskm-hint--${hint.severity}` }, hintLabel(hint)),
+							),
+						),
+			);
+		}
+
+		/**
+		 * Hit-rate dashboard above the ledger.
+		 *
+		 * Follows the shape of a usage page: icon-marked figures, a span
+		 * switcher, a chart with a real baseline, and a breakdown table. Every
+		 * number comes from the session logs; nothing here is estimated.
+		 *
+		 * @param {{ skills: any[], usage: any | null }} props
+		 */
+		function Dashboard(props) {
+			const skills = Array.isArray(props.skills) ? props.skills : [];
+			const usage = props.usage ?? {};
+			const [span, setSpan] = useSpanSwitch();
+
+			const total = typeof usage.totalCalls === 'number' ? usage.totalCalls : 0;
+			const model = typeof usage.modelCalls === 'number' ? usage.modelCalls : 0;
+			const byUser = typeof usage.userCalls === 'number' ? usage.userCalls : 0;
+			const timeline = usage.timeline !== null && typeof usage.timeline === 'object' ? usage.timeline : {};
+			const days = activityDays(timeline, span);
+			const peak = Math.max(1, ...days.map((day) => day.count));
+			const spanTotal = days.reduce((sum, day) => sum + day.count, 0);
+			const activeDays = days.filter((day) => day.count > 0).length;
+			const unusedCount = Array.isArray(usage.unused)
+				? usage.unused.length
+				: skills.filter((skill) => skill.invalid !== true && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0)).length;
+
+			/** @type {{ icon: any, label: string, value: string, note?: string, tone?: string }[]} */
+			const figures = [
+				{
+					icon: IconLoad,
+					label: t('figureLoads'),
+					value: String(spanTotal),
+					note: activeDays > 0 ? t('figureActiveDays', { count: activeDays }) : t('figureNoLoads'),
+				},
+				{
+					icon: IconModelSpark,
+					label: t('figureModel'),
+					value: String(model),
+					note: total > 0 ? t('figureShare', { percent: Math.round((model / total) * 100) }) : undefined,
+				},
+				{
+					icon: IconGesture,
+					label: t('figureGesture'),
+					value: String(byUser),
+					note: t('figureGestureNote'),
+				},
+				{
+					icon: IconIdle,
+					label: t('figureIdle'),
+					value: String(unusedCount),
+					note: unusedCount > 0 ? t('figureIdleNote') : t('figureIdleClean'),
+					tone: unusedCount > 0 ? 'warn' : undefined,
+				},
+			];
+
+			const ranked = skills
+				.filter((skill) => {
+					const calls = skill.usage?.calls ?? 0;
+					return calls > 0;
+				})
+				.slice()
+				.sort((left, right) => (right.usage?.calls ?? 0) - (left.usage?.calls ?? 0) || left.name.localeCompare(right.name));
+			const idle = skills.filter((skill) => skill.invalid !== true && (skill.usage?.calls ?? 0) <= 0).map((skill) => skill.name);
+
+			return h(
+				'section',
+				{ className: 'dskm-dash', 'aria-label': t('dashboardHeading') },
+				h(
+					'div',
+					{ className: 'dskm-dashHead' },
+					h('h3', { className: 'dskm-dashTitle' }, t('dashboardHeading')),
+					h(
+						'div',
+						{ className: 'dskm-spans', role: 'group', 'aria-label': t('spanLabel') },
+						SPANS.map((option) =>
+							h(
+								'button',
+								{
+									key: option.days,
+									type: 'button',
+									className: 'dskm-span' + (option.days === span ? ' dskm-span--on' : ''),
+									'aria-pressed': option.days === span,
+									onClick: () => setSpan(option.days),
+								},
+								t(option.label),
+							),
+						),
+					),
+				),
+				h(
+					'div',
+					{ className: 'dskm-figures' },
+					figures.map((figure, index) =>
+						h(
+							'div',
+							{ key: index, className: `dskm-figure${figure.tone === 'warn' ? ' dskm-figure--warn' : ''}` },
+							h('span', { className: 'dskm-figureIcon', 'aria-hidden': 'true' }, h(figure.icon, { size: 16 })),
+							h(
+								'div',
+								{ className: 'dskm-figureBody' },
+								h('span', { className: 'dskm-figureValue' }, figure.value),
+								h('span', { className: 'dskm-figureLabel' }, figure.label),
+								figure.note === undefined ? null : h('span', { className: 'dskm-figureNote' }, figure.note),
+							),
+						),
+					),
+				),
+				h(
+					'div',
+					{ className: 'dskm-chart' },
+					h(
+						'div',
+						{ className: 'dskm-chartPlot' },
+						h(
+							'div',
+							{ className: 'dskm-chartAxis', 'aria-hidden': 'true' },
+							[peak, Math.round(peak / 2), 0].map((tick, index) => h('span', { key: index, className: 'dskm-tick' }, String(tick))),
+						),
+						h(
+							'div',
+							{ className: 'dskm-chartArea' },
+							h('span', { className: 'dskm-gridline', style: { top: '0%' }, 'aria-hidden': 'true' }),
+							h('span', { className: 'dskm-gridline', style: { top: '50%' }, 'aria-hidden': 'true' }),
+							h(
+								'div',
+								{ className: 'dskm-bars', role: 'img', 'aria-label': t('activityAria', { count: spanTotal }) },
+								days.map((day) =>
+									h(
+										'div',
+										{
+											key: day.key,
+											className: 'dskm-barSlot',
+											title: day.count > 0 ? t('activityDay', { day: day.key, count: day.count }) : day.key,
+										},
+										h('span', {
+											className: 'dskm-bar' + (day.count > 0 ? ' dskm-bar--on' : ''),
+											style: { height: `${day.count === 0 ? 0 : Math.max(3, Math.round((day.count / peak) * 100))}%` },
+										}),
+									),
+								),
+							),
+							h('span', { className: 'dskm-baseline', 'aria-hidden': 'true' }),
+						),
+					),
+					h(
+						'div',
+						{ className: 'dskm-chartFoot' },
+						h('span', null, t('activityRange', { from: relativeWhen(startOfDayTime(days[0].key)) })),
+						h('span', null, t('chartDensity', { active: activeDays, total: days.length })),
+					),
+				),
+				h(
+					'div',
+					{ className: 'dskm-table' },
+					h(
+						'div',
+						{ className: 'dskm-tableHead' },
+						h('span', { className: 'dskm-colName' }, t('columnSkill')),
+						h('span', { className: 'dskm-colNum' }, t('columnLoads')),
+						h('span', { className: 'dskm-colNum' }, t('columnModel')),
+						h('span', { className: 'dskm-colNum' }, t('columnGesture')),
+						h('span', { className: 'dskm-colLast' }, t('columnLast')),
+					),
+					ranked.length === 0
+						? h('p', { className: 'dskm-tableEmpty' }, t('tableNoLoads'))
+						: ranked.map((skill) =>
+								h(
+									'div',
+									{ key: skill.name, className: 'dskm-tableRow' },
+									h('span', { className: 'dskm-colName' }, h('span', { className: 'dskm-tableName', title: skill.name }, skill.name)),
+									h('span', { className: 'dskm-colNum dskm-colNum--lead' }, String(skill.usage.calls)),
+									h('span', { className: 'dskm-colNum' }, String(skill.usage.model ?? 0)),
+									h('span', { className: 'dskm-colNum' }, String(skill.usage.user ?? 0)),
+									h('span', { className: 'dskm-colLast' }, relativeWhen(skill.usage.lastTime)),
+								),
+							),
+				),
+				idle.length === 0
+					? null
+					: h(
+							'p',
+							{ className: 'dskm-idle' },
+							h(IconIdle, { size: 14 }),
+							h('span', null, t('idleLine', { names: idle.join('、') })),
+						),
+				renderScannerDiagnostics(usage),
+			);
+		}
+
+		/**
+		 * Show why the dashboard might be empty: a runtime without zstd support
+		 * cannot read the compressed session logs, and failed files mean some
+		 * sessions were skipped. Without this, the user sees zeros and assumes
+		 * the feature is broken.
+		 *
+		 * @param {any} usage
+		 * @returns {React.ReactNode}
+		 */
+		function renderScannerDiagnostics(usage) {
+			const hasZstd = usage?.hasZstd !== false;
+			const decodeError = typeof usage?.decodeError === 'string' ? usage.decodeError : null;
+			const failedFiles = typeof usage?.failedFiles === 'number' ? usage.failedFiles : 0;
+			if (hasZstd && decodeError === null && failedFiles === 0) {
+				return null;
+			}
+			/** @type {string[]} */
+			const reasons = [];
+			if (!hasZstd) {
+				reasons.push(t('diagNoZstd'));
+			}
+			if (decodeError !== null) {
+				reasons.push(t('diagDecodeError', { error: decodeError }));
+			}
+			if (failedFiles > 0) {
+				reasons.push(t('diagFailedFiles', { count: failedFiles }));
+			}
+			return h(
+				'div',
+				{ className: 'dskm-diag' },
+				h('strong', { className: 'dskm-diagTitle' }, t('diagTitle')),
+				reasons.map((reason, index) => h('p', { key: index, className: 'dskm-diagText' }, reason)),
+			);
+		}
+
+		/** Span options for the dashboard switcher. */
+		const SPANS = [
+			{ days: 7, label: 'spanSeven' },
+			{ days: 30, label: 'spanThirty' },
+			{ days: 90, label: 'spanNinety' },
+		];
+
+		/**
+		 * The selected span, persisted in localStorage so reopening the panel
+		 * keeps the view the user chose rather than resetting to the default.
+		 *
+		 * @returns {[number, (next: number) => void]}
+		 */
+		function useSpanSwitch() {
+			const [span, setSpan] = useState(() => {
+				try {
+					const stored = Number(window.localStorage.getItem(SPAN_KEY));
+					return SPANS.some((option) => option.days === stored) ? stored : 30;
+				} catch {
+					return 30;
+				}
+			});
+			const choose = useCallback((next) => {
+				setSpan(next);
+				try {
+					window.localStorage.setItem(SPAN_KEY, String(next));
+				} catch {
+					// Storage is optional; the switcher still works this session.
+				}
+			}, []);
+			return [span, choose];
+		}
+
+		/**
+		 * Epoch milliseconds at local midnight for a `YYYY-MM-DD` key.
+		 *
+		 * @param {string} key
+		 * @returns {number}
+		 */
+		function startOfDayTime(key) {
+			const parts = key.split('-').map(Number);
+			if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) {
+				return 0;
+			}
+			return new Date(parts[0], parts[1] - 1, parts[2]).getTime();
+		}
+
+		/**
+		 * The last `length` calendar days, oldest first, each with its load count.
+		 *
+		 * @param {Record<string, number>} timeline
+		 * @param {number} length
+		 * @returns {{ key: string, count: number }[]}
+		 */
+		function activityDays(timeline, length) {
+			const days = [];
+			const today = new Date();
+			today.setHours(0, 0, 0, 0);
+			for (let offset = length - 1; offset >= 0; offset -= 1) {
+				const date = new Date(today.getTime() - offset * 86_400_000);
+				const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+				const raw = timeline !== null && Object.hasOwn(timeline, key) ? timeline[key] : 0;
+				days.push({ key, count: typeof raw === 'number' && raw > 0 ? raw : 0 });
+			}
+			return days;
+		}
+
+		function SkillsPanel() {
+			useLocale();
+
+			const [phase, setPhase] = useState('loading');
+			const [snapshot, setSnapshot] = useState(/** @type {any} */ (null));
+			const [errorText, setErrorText] = useState('');
+			const [notice, setNotice] = useState(/** @type {{ tone: string, text: string } | null} */ (null));
+			const [draft, setDraft] = useState(
+				/** @type {null | { kind: 'file' | 'folder', filename: string, content?: string, files?: { path: string, content: string }[], totalBytes?: number, checking: boolean, overwrite: boolean, validation: any }} */ (null),
+			);
+			const [installing, setInstalling] = useState(false);
+			const [preview, setPreview] = useState(/** @type {null | { name: string, loading: boolean, content?: string, path?: string, error?: string }} */ (null));
+			const [confirming, setConfirming] = useState(/** @type {string | null} */ (null));
+			const [deleting, setDeleting] = useState(/** @type {string | null} */ (null));
+			const [expandedModel, setExpandedModel] = useState(/** @type {string | null} */ (null));
+			const [dragging, setDragging] = useState(false);
+			const dragDepth = useRef(0);
+			const fileInput = useRef(/** @type {HTMLInputElement | null} */ (null));
+			const folderInput = useRef(/** @type {HTMLInputElement | null} */ (null));
+
+			const load = useCallback(async () => {
+				setPhase((current) => (current === 'ready' ? current : 'loading'));
+				const result = await api('GET', 'skills');
+				if (result.ok && result.data !== undefined) {
+					setSnapshot(result.data);
+					setPhase('ready');
+					setErrorText('');
+					return;
+				}
+				setPhase('error');
+				setErrorText(describe(result));
+			}, []);
+
+			useEffect(() => {
+				void load();
+			}, [load]);
+
+			useEffect(() => {
+				if (notice === null) {
+					return undefined;
+				}
+				const timer = setTimeout(() => setNotice(null), 5200);
+				return () => clearTimeout(timer);
+			}, [notice]);
+
+			const openFilePicker = useCallback(() => {
+				fileInput.current?.click();
+			}, []);
+
+			const openFolderPicker = useCallback(() => {
+				folderInput.current?.click();
+			}, []);
+
+			const acceptFile = useCallback(async (file) => {
+				if (!file) {
+					return;
+				}
+				if (!/\.md$/i.test(file.name)) {
+					setNotice({ tone: 'error', text: t('errNotMarkdown') });
+					return;
+				}
+				if (file.size > MAX_SKILL_BYTES) {
+					setNotice({ tone: 'error', text: t('errFileTooLarge', { limit: formatBytes(MAX_SKILL_BYTES) }) });
+					return;
+				}
+				let content;
+				try {
+					content = await file.text();
+				} catch {
+					setNotice({ tone: 'error', text: t('errReadFile') });
+					return;
+				}
+				setDraft({ kind: 'file', filename: file.name, content, checking: true, overwrite: false, validation: null });
+				const result = await api('POST', 'skills/validate', { content });
+				setDraft((current) => {
+					if (current === null || current.kind !== 'file' || current.content !== content) {
+						return current;
+					}
+					const validation =
+						result.ok && result.data !== undefined
+							? { ok: true, skill: result.data.skill, bytes: result.data.bytes }
+							: { ok: false, reason: result.data?.reason ?? result.code, field: result.data?.field, message: result.data?.message };
+					return { ...current, checking: false, validation };
+				});
+			}, []);
+
+			const acceptFolder = useCallback(
+				async (items, fallbackName) => {
+					/** @type {{ path: string, file: File }[]} */
+					let collected;
+					try {
+						collected = await collectDroppedFiles(items);
+					} catch {
+						setNotice({ tone: 'error', text: t('errReadFolder') });
+						return;
+					}
+					if (collected.length === 0) {
+						setNotice({ tone: 'error', text: t('errEmptyFolder') });
+						return;
+					}
+					// Strip the dropped folder's own name so SKILL.md at its root
+					// maps to SKILL.md. webkitRelativePath already includes it, and
+					// dropped entry names do too.
+					const relative = collected.map(({ path, file }) => ({ path: relativeSkillPath(path), file }));
+					const hasSkillMd = relative.some(({ path }) => path.split('/').pop()?.toLowerCase() === SKILL_DOCUMENT_NAME.toLowerCase());
+					if (!hasSkillMd) {
+						setNotice({ tone: 'error', text: t('errNoSkillMd') });
+						return;
+					}
+					const read = await readDirectoryFiles(relative);
+					if (!read.ok) {
+						const message =
+							read.reason === 'directory-too-large'
+								? t('errFolderTooLarge', { limit: formatBytes(MAX_SKILL_DIRECTORY_BYTES) })
+								: read.reason === 'file-too-large'
+									? t('errFileTooLarge', { limit: formatBytes(MAX_SKILL_BYTES) })
+									: read.reason === 'unreadable'
+										? t('errReadFile')
+										: read.reason === 'too-many-files'
+											? reasonLabel('too-many-files')
+											: t('errEmptyFolder');
+						setNotice({ tone: 'error', text: message });
+						return;
+					}
+					const filename = typeof fallbackName === 'string' && fallbackName !== '' ? fallbackName : collected[0].path.split('/')[0] || 'skill';
+					setDraft({
+						kind: 'folder',
+						filename,
+						files: read.files,
+						totalBytes: read.totalBytes,
+						checking: true,
+						overwrite: false,
+						validation: null,
+					});
+					const result = await api('POST', 'skills/validate', { files: read.files });
+					setDraft((current) => {
+						if (current === null || current.kind !== 'folder' || current.files !== read.files) {
+							return current;
+						}
+						const validation =
+							result.ok && result.data !== undefined
+								? { ok: true, skill: result.data.skill, bytes: result.data.bytes, files: result.data.files }
+								: { ok: false, reason: result.data?.reason ?? result.code, field: result.data?.field, message: result.data?.message };
+						return { ...current, checking: false, validation };
+					});
+				},
+				[],
+			);
+
+			const install = useCallback(async () => {
+				if (draft === null || draft.validation?.ok !== true) {
+					return;
+				}
+				setInstalling(true);
+				const payload =
+					draft.kind === 'folder'
+						? { files: draft.files, overwrite: draft.overwrite === true }
+						: { content: draft.content, overwrite: draft.overwrite === true };
+				const result = await api('POST', 'skills', payload);
+				setInstalling(false);
+				if (result.ok && result.data !== undefined) {
+					const name = result.data.skill?.name ?? draft.validation.skill.name;
+					setNotice({ tone: 'ok', text: t(result.data.replaced === true ? 'replacedNotice' : 'installedNotice', { name }) });
+					setDraft(null);
+					await load();
+					return;
+				}
+				if (result.code === 'exists') {
+					setDraft((current) => (current === null ? current : { ...current, overwrite: true }));
+					setNotice({ tone: 'error', text: t('conflictBody') });
+					return;
+				}
+				setNotice({ tone: 'error', text: `${t('installFailed')} ${describe(result)}` });
+			}, [draft, load]);
+
+			const remove = useCallback(
+				async (name) => {
+					setDeleting(name);
+					const result = await api('DELETE', `skills/${encodeURIComponent(name)}`);
+					setDeleting(null);
+					setConfirming(null);
+					if (result.ok) {
+						setNotice({ tone: 'ok', text: t('deletedNotice', { name }) });
+						await load();
+						return;
+					}
+					setNotice({ tone: 'error', text: `${t('deleteFailed')} ${describe(result)}` });
+				},
+				[load],
+			);
+
+			const openPreview = useCallback(async (name) => {
+				setPreview({ name, loading: true });
+				const result = await api('GET', `skills/content?name=${encodeURIComponent(name)}`);
+				setPreview((current) => {
+					if (current === null || current.name !== name) {
+						return current;
+					}
+					if (result.ok && result.data !== undefined) {
+						return { name, loading: false, content: result.data.content, path: result.data.path };
+					}
+					return { name, loading: false, error: describe(result) };
+				});
+			}, []);
+
+			const skills = Array.isArray(snapshot?.skills) ? snapshot.skills : [];
+			const installRoot = Array.isArray(snapshot?.roots) ? snapshot.roots.find((root) => root.editable === true)?.display ?? '~/.dsh/skills' : '~/.dsh/skills';
+			const conflictName =
+				draft !== null && draft.validation?.ok === true
+					? skills.find((skill) => skill.editable === true && skill.name === draft.validation.skill.name)?.name
+					: undefined;
+			const shadowedName =
+				draft !== null && draft.validation?.ok === true
+					? skills.find((skill) => skill.shadowed === true && skill.name === draft.validation.skill.name)?.name
+					: undefined;
+
+			/** @type {React.ReactNode[]} */
+			const headerActions = [
+				h(
+					'button',
+					{ key: 'refresh', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load(), disabled: phase === 'loading' },
+					h(IconRefresh, { size: 14 }),
+					h('span', null, t('refresh')),
+				),
+				h(
+					'button',
+					{ key: 'upload-folder', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openFolderPicker },
+					h(IconFolder, { size: 15 }),
+					h('span', null, t('uploadFolderBtn')),
+				),
+				h(
+					'button',
+					{ key: 'upload', type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
+					h(IconUpload, { size: 15 }),
+					h('span', null, t('uploadBtn')),
+				),
+			];
+
+			return h(
+				'div',
+				{
+					className: 'dskm-root',
+					onDragEnter: (event) => {
+						if (event.dataTransfer === null) {
+							return;
+						}
+						event.preventDefault();
+						dragDepth.current += 1;
+						setDragging(true);
+					},
+					onDragOver: (event) => {
+						event.preventDefault();
+						if (event.dataTransfer !== null) {
+							event.dataTransfer.dropEffect = 'copy';
+						}
+					},
+					onDragLeave: (event) => {
+						event.preventDefault();
+						dragDepth.current = Math.max(0, dragDepth.current - 1);
+						if (dragDepth.current === 0) {
+							setDragging(false);
+						}
+					},
+					onDrop: (event) => {
+						event.preventDefault();
+						dragDepth.current = 0;
+						setDragging(false);
+						const items = event.dataTransfer?.items;
+						const firstEntry = items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function' ? items[0].webkitGetAsEntry() : null;
+						if (firstEntry !== null && firstEntry.isDirectory) {
+							void acceptFolder(items, firstEntry.name);
+							return;
+						}
+						const file = event.dataTransfer?.files?.[0];
+						void acceptFile(file);
+					},
+				},
+				h('style', null, CSS),
+				h(
+					'div',
+					{ className: 'dskm-page' },
+					h(
+					'div',
+					{ className: 'dskm-head' },
+					h(
+						'div',
+						{ className: 'dskm-headText' },
+						h('h2', { className: 'dskm-title' }, t('title')),
+						h('p', { className: 'dskm-subtitle' }, t('subtitle')),
+					),
+					h('div', { className: 'dskm-headActions' }, headerActions),
+				),
+				phase === 'ready' ? h(Dashboard, { skills, usage: snapshot?.usage ?? null }) : null,
+				notice === null ? null : h('div', { className: `dskm-notice dskm-notice--${notice.tone}`, role: 'status' }, notice.text),
+				phase === 'loading' ? h('div', { className: 'dskm-loading' }, t('loadingLabel')) : null,
+				phase === 'error'
+					? h(
+							'div',
+							{ className: 'dskm-errorBox' },
+							h('p', { className: 'dskm-errorText' }, `${t('loadError')} ${errorText}`),
+							h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load() }, t('retry')),
+						)
+					: null,
+				phase === 'ready' && skills.length === 0
+					? h(
+							'div',
+							{ className: 'dskm-empty' },
+							h(
+								'div',
+								{ className: 'dskm-emptyText' },
+								h('h3', { className: 'dskm-emptyTitle' }, t('emptyTitle')),
+								h('p', { className: 'dskm-emptyBody' }, t('emptyBody')),
+							),
+							h(
+								'button',
+								{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
+								h(IconUpload, { size: 15 }),
+								h('span', null, t('uploadBtn')),
+							),
+						)
+					: null,
+				phase === 'ready' && skills.length > 0
+					? h(
+							'ul',
+							{ className: 'dskm-list' },
+							skills.map((skill) => {
+								const invalid = skill.invalid === true;
+								const editable = skill.editable === true;
+								const modelOff = skill.invocation?.modelInvocable === false;
+								const userOff = skill.invocation?.userInvocable === false;
+								const hints = Array.isArray(skill.lint?.hints) ? skill.lint.hints : [];
+								const expanded = expandedModel === skill.name;
+								const neverUsed = !invalid && (skill.usage === null || skill.usage === undefined || skill.usage.calls <= 0);
+								return h(
+									'li',
+									{
+										key: `${skill.path}:${skill.name}`,
+										className: `dskm-row${invalid ? ' dskm-row--invalid' : ''}${skill.shadowed === true ? ' dskm-row--shadowed' : ''}${expanded ? ' dskm-row--open' : ''}`,
+									},
+									invalid ? h('span', { className: 'dskm-rowSpine', 'aria-hidden': 'true' }) : null,
+									h(
+										'div',
+										{ className: 'dskm-rowMain' },
+										h(
+											'div',
+											{ className: 'dskm-rowHead' },
+											h('span', { className: 'dskm-name', title: skill.name }, skill.name ?? '—'),
+											h(
+												'div',
+												{ className: 'dskm-rowActions' },
+												modelOff ? h('span', { className: 'dskm-flag' }, t('badgeModelOff')) : null,
+												userOff ? h('span', { className: 'dskm-flag' }, t('badgeUserOff')) : null,
+												h(
+													'button',
+													{
+														type: 'button',
+														className: 'dskm-link',
+														'aria-expanded': expanded,
+														onClick: () => setExpandedModel(expanded ? null : skill.name),
+													},
+													expanded ? t('closeCatalog') : t('catalogHeading'),
+												),
+												h('button', { type: 'button', className: 'dskm-link', onClick: () => void openPreview(skill.name) }, t('previewSource')),
+												editable
+													? confirming === skill.name
+														? h(
+																'span',
+																{ className: 'dskm-confirm' },
+																h(
+																	'button',
+																	{
+																		type: 'button',
+																		className: 'dskm-btn dskm-btn--danger dskm-btn--sm',
+																		disabled: deleting === skill.name,
+																		onClick: () => void remove(skill.name),
+																	},
+																	deleting === skill.name ? t('removing') : t('confirmDelete'),
+																),
+																h('button', { type: 'button', className: 'dskm-link', onClick: () => setConfirming(null) }, t('cancel')),
+															)
+														: h('button', { type: 'button', className: 'dskm-link dskm-link--danger', onClick: () => setConfirming(skill.name) }, t('deleteSkill'))
+													: null,
+											),
+										),
+										h(
+											'p',
+											{ className: `dskm-desc${invalid ? ' dskm-desc--invalid' : ''}` },
+											invalid ? reasonLabel(skill.reason) : skill.description ?? '',
+										),
+										expanded ? h(ModelView, { skill, hints }) : null,
+										h(
+											'div',
+											{ className: 'dskm-rowFoot' },
+											h(
+												'span',
+												{ className: 'dskm-provenance' },
+												h(
+													'span',
+													{ className: neverUsed ? 'dskm-usage dskm-usage--never' : 'dskm-usage' },
+													usageLabel(skill.usage),
+												),
+												h('span', null, sourceLabel(skill.source)),
+												editable ? null : h('span', { className: 'dskm-provenanceNote' }, t('badgeReadonly')),
+												skill.shadowed === true ? h('span', { className: 'dskm-provenanceNote dskm-provenanceNote--warn' }, t('badgeShadowed')) : null,
+											),
+										),
+									),
+								);
+							}),
+						)
+					: null,
+				),
+				h('p', { className: 'dskm-foot' }, t('installRoot', { path: installRoot })),
+				dragging ? h('div', { className: 'dskm-dropzone' }, h(IconUpload, { size: 26 }), h('span', null, t('dropHere'))) : null,
+				h('input', {
+					ref: fileInput,
+					type: 'file',
+					accept: '.md,text/markdown',
+					className: 'dskm-hiddenInput',
+					onChange: (event) => {
+						const file = event.target.files?.[0];
+						event.target.value = '';
+						void acceptFile(file);
+					},
+				}),
+				h('input', {
+					ref: folderInput,
+					type: 'file',
+					// @ts-ignore webkitdirectory is a non-standard attribute
+					webkitdirectory: '',
+					directory: '',
+					multiple: true,
+					className: 'dskm-hiddenInput',
+					onChange: (event) => {
+						const files = event.target.files;
+						event.target.value = '';
+						if (files === null || files === undefined || files.length === 0) {
+							return;
+						}
+						const root = files[0].webkitRelativePath.split('/')[0] || 'skill';
+						void acceptFolder(files, root);
+					},
+				}),
+				draft === null
+					? null
+					: h(
+							Modal,
+							{
+								title: draft.kind === 'folder' ? t('uploadFolderTitle') : t('uploadTitle'),
+								onClose: () => (installing ? undefined : setDraft(null)),
+							},
+							h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderHint') : t('uploadHint')),
+							h(
+								'div',
+								{ className: 'dskm-fileRow' },
+								h('span', { className: 'dskm-fileName' }, draft.filename),
+								h(
+									'span',
+									{ className: 'dskm-fileSize' },
+									draft.kind === 'folder'
+										? `${formatBytes(draft.totalBytes ?? 0)} · ${t('fileCount', { count: draft.files?.length ?? 0 })}`
+										: formatBytes(new Blob([draft.content ?? '']).size),
+								),
+							),
+							draft.checking
+								? h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderParsing') : t('uploadParsing'))
+								: draft.validation?.ok === true
+									? h(
+											'div',
+											{ className: 'dskm-previewBox' },
+											h(Field, { label: t('fieldName'), value: draft.validation.skill.name }),
+											h(Field, { label: t('fieldDescription'), value: draft.validation.skill.description }),
+											draft.validation.skill.whenToUse === undefined
+												? null
+												: h(Field, { label: t('fieldWhenToUse'), value: draft.validation.skill.whenToUse }),
+											h(Field, {
+												label: t('fieldModel'),
+												value: draft.validation.skill.invocation.modelInvocable ? t('modelOn') : t('modelOff'),
+											}),
+											h(Field, {
+												label: t('fieldUser'),
+												value: draft.validation.skill.invocation.userInvocable ? t('userOn') : t('userOff'),
+											}),
+											h(Field, { label: t('fieldBody'), value: formatBytes(draft.validation.bytes ?? 0) }),
+											draft.kind === 'folder'
+												? h(
+														'div',
+														{ className: 'dskm-fileList' },
+														h('div', { className: 'dskm-fileListHead' }, t('filesLabel')),
+														(draft.files ?? [])
+															.slice()
+															.sort((a, b) => a.path.localeCompare(b.path))
+															.map((file) =>
+																h(
+																	'div',
+																	{ key: file.path, className: 'dskm-fileListItem' },
+																	h('span', { className: 'dskm-fileListName' }, file.path),
+																	h('span', { className: 'dskm-fileListSize' }, formatBytes(new Blob([file.content]).size)),
+																),
+															),
+													)
+												: null,
+										)
+									: h(
+											'div',
+											{ className: 'dskm-rejectBox' },
+											h('strong', { className: 'dskm-rejectTitle' }, draft.kind === 'folder' ? t('uploadFolderRejected') : t('uploadRejected')),
+											h('p', { className: 'dskm-rejectText' }, reasonLabel(draft.validation?.reason)),
+											draft.validation?.message === undefined
+												? null
+												: h('p', { className: 'dskm-rejectHint' }, draft.validation.message),
+										),
+							conflictName === undefined
+								? null
+								: h(
+										'div',
+										{ className: 'dskm-warnBox' },
+										h('strong', null, t('conflictTitle', { name: conflictName })),
+										h('p', { className: 'dskm-warnText' }, t('conflictBody')),
+										h(
+											'label',
+											{ className: 'dskm-check' },
+											h('input', {
+												type: 'checkbox',
+												checked: draft.overwrite === true,
+												onChange: (event) => {
+													const checked = event.target.checked;
+													setDraft((current) => (current === null ? current : { ...current, overwrite: checked }));
+												},
+											}),
+											h('span', null, t('conflictOverwrite')),
+										),
+									),
+							shadowedName === undefined
+								? null
+								: h(
+										'div',
+										{ className: 'dskm-infoBox' },
+										h('strong', null, t('shadowsTitle', { name: shadowedName })),
+										h('p', { className: 'dskm-warnText' }, t('shadowsBody')),
+									),
+							h(
+								'div',
+								{ className: 'dskm-modalActions' },
+								h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => setDraft(null), disabled: installing }, t('cancel')),
+								h(
+									'button',
+									{
+										type: 'button',
+										className: 'dskm-btn dskm-btn--primary',
+										disabled: installing || draft.checking || draft.validation?.ok !== true || (conflictName !== undefined && draft.overwrite !== true),
+										onClick: () => void install(),
+									},
+									installing ? t('installing') : draft.validation?.ok === true ? t('doInstall') : draft.kind === 'folder' ? t('uploadFolderRejected') : t('uploadRejected'),
+								),
+							),
+						),
+				preview === null
+					? null
+					: h(
+							Modal,
+							{ title: preview.name, onClose: () => setPreview(null) },
+							preview.loading
+								? h('p', { className: 'dskm-modalHint' }, t('previewLoading'))
+								: preview.error !== undefined
+									? h('p', { className: 'dskm-rejectText' }, `${t('previewFailed')} ${preview.error}`)
+									: h('div', { className: 'dskm-doc' }, h('code', { className: 'dskm-path' }, preview.path ?? ''), h('pre', { className: 'dskm-pre' }, preview.content ?? '')),
+						),
+			);
+		}
+
+		// ------------------------------------------------------------------ css
+
+		const CSS = `
+.dskm-root { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; box-sizing: border-box; padding: 32px 32px 56px; }
+.dskm-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 940px; margin: 0 auto; }
+.dskm-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.dskm-headText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dskm-title { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.015em; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-subtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary, #6b7280); max-width: 58ch; }
+.dskm-headActions { display: inline-flex; align-items: center; gap: 8px; }
+.dskm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 13px; border-radius: 7px; border: 1px solid transparent; font: inherit; font-size: 12.5px; line-height: 18px; cursor: pointer; white-space: nowrap; transition: background-color .14s ease, border-color .14s ease, opacity .14s ease; }
+.dskm-btn:disabled { cursor: default; opacity: .5; }
+.dskm-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
+.dskm-btn--primary { background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #4f6ef7)); color: var(--dsw-alias-label-primary-foreground, #fff); }
+.dskm-btn--primary:hover:not(:disabled) { filter: brightness(1.07); }
+.dskm-btn--ghost { background: transparent; color: var(--dsw-alias-label-primary, #1f2328); border-color: var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-btn--ghost:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .06)); }
+.dskm-btn--danger { background: transparent; color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); }
+.dskm-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 9%, transparent); }
+.dskm-btn--sm { height: 26px; padding: 0 10px; font-size: 12px; }
+.dskm-iconBtn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; }
+.dskm-iconBtn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .08)); color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-iconBtn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
+/* Dashboard: a usage surface, not a list — icon figures, a plotted chart
+   with a real baseline, and a breakdown table. */
+.dskm-dash { display: flex; flex-direction: column; gap: 18px; padding: 4px 0 6px; }
+.dskm-dashHead { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.dskm-dashTitle { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-spans { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
+.dskm-span { font: inherit; font-size: 11.5px; line-height: 16px; height: 22px; padding: 0 9px; border: none; border-radius: 5px; background: transparent; color: var(--dsw-alias-label-secondary, #5c6570); cursor: pointer; white-space: nowrap; }
+.dskm-span:hover { color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-span--on { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; box-shadow: 0 0 0 .5px var(--dsw-alias-border-l3, rgba(0, 0, 0, .12)); }
+.dskm-span:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 1px; }
+
+.dskm-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); gap: 10px; }
+.dskm-figure { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 13px; border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); border: .5px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-figureIcon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-figure--warn .dskm-figureIcon { color: var(--dsw-alias-state-warn-primary, #b45309); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 10%, transparent); }
+.dskm-figureBody { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dskm-figureValue { font-size: 23px; line-height: 29px; font-weight: 600; letter-spacing: -.02em; color: var(--dsw-alias-label-primary, #1f2328); font-variant-numeric: tabular-nums; }
+.dskm-figure--warn .dskm-figureValue { color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-figureLabel { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-figureNote { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+
+.dskm-chart { display: flex; flex-direction: column; gap: 6px; }
+.dskm-chartPlot { display: flex; gap: 8px; height: 108px; }
+.dskm-chartAxis { display: flex; flex-direction: column; justify-content: space-between; flex: none; width: 22px; text-align: right; }
+.dskm-tick { font-size: 10.5px; line-height: 12px; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; }
+.dskm-chartArea { position: relative; flex: 1; min-width: 0; }
+.dskm-gridline { position: absolute; left: 0; right: 0; height: 0; border-top: .5px dashed var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; }
+.dskm-barSlot { position: relative; flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.dskm-bar { display: block; width: 100%; border-radius: 2px 2px 0 0; background: var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-bar--on { background: var(--dsw-alias-brand-primary, #4f6ef7); }
+.dskm-baseline { position: absolute; left: 0; right: 0; bottom: 0; height: 0; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-chartFoot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-left: 30px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+
+.dskm-table { display: flex; flex-direction: column; }
+.dskm-tableHead, .dskm-tableRow { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px 84px; align-items: baseline; gap: 8px; }
+.dskm-tableHead { padding: 0 0 6px; border-bottom: .5px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-tableRow { padding: 7px 0; border-bottom: .5px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 12px; line-height: 18px; }
+.dskm-tableRow:last-child { border-bottom: none; }
+.dskm-tableRow:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .03)); }
+.dskm-tableName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-colNum { text-align: right; color: var(--dsw-alias-label-secondary, #6b7280); font-variant-numeric: tabular-nums; }
+.dskm-colNum--lead { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
+.dskm-colLast { text-align: right; color: var(--dsw-alias-label-tertiary, #8b93a1); white-space: nowrap; }
+.dskm-tableEmpty { margin: 10px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-idle { display: flex; align-items: baseline; gap: 7px; margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
+.dskm-diag { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 0; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 7%, transparent); }
+.dskm-diagTitle { font-size: 12px; color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-diagText { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
+
+.dskm-rowMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 13px 18px; border-bottom: 1px solid var(--dsw-alias-border-l2, #e5e7eb); transition: background-color .12s ease; }
+.dskm-row:hover .dskm-rowMain { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .03)); }
+.dskm-rowHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.dskm-name { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -.005em; color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dskm-rowActions { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.dskm-flag { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); white-space: nowrap; }
+.dskm-flag::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.dskm-desc { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-secondary, #6b7280); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; max-width: 86ch; }
+.dskm-desc--invalid { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-rowFoot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.dskm-path { display: block; flex: 1 1 auto; min-width: 0; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 10.5px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dskm-provenance { display: inline-flex; align-items: baseline; gap: 8px; flex: none; font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-secondary, #6b7280); white-space: nowrap; }
+.dskm-provenanceNote { color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-provenanceNote--warn { color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dskm-confirm { display: inline-flex; align-items: center; gap: 8px; }
+.dskm-link { font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, #8b93a1); background: none; border: none; padding: 0; cursor: pointer; white-space: nowrap; transition: color .1s ease; }
+.dskm-row:hover .dskm-link, .dskm-link[aria-expanded="true"] { color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-link:hover { color: var(--dsw-alias-brand-primary, #4f6ef7); }
+.dskm-link--danger:hover { color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-link:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; border-radius: 3px; }
+
+.dskm-dropzone { position: fixed; inset: 16px; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; border: 1.5px dashed var(--dsw-alias-brand-primary, #4f6ef7); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #fff) 92%, transparent); color: var(--dsw-alias-brand-primary, #4f6ef7); font-size: 13px; pointer-events: none; }
+.dskm-hiddenInput { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.dskm-overlay { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(15, 17, 21, .42); backdrop-filter: blur(2px); }
+.dskm-modal { display: flex; flex-direction: column; gap: 12px; width: min(600px, 94vw); max-height: min(78vh, 720px); padding: 16px 18px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); border: .5px solid var(--dsw-alias-border-l4, rgba(0, 0, 0, .14)); box-shadow: var(--dsw-shadow-lv3, 0 24px 60px rgba(15, 17, 21, .26)); overflow: hidden; }
+.dskm-modalHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dskm-modalTitle { margin: 0; font-size: 14.5px; line-height: 21px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dskm-modalBody { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; padding-right: 2px; }
+.dskm-modalHint { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-fileRow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-fileName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); overflow-wrap: anywhere; }
+.dskm-fileSize { flex: none; }
+.dskm-fileList { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-top: 8px; border-top: .5px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-fileListHead { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b93a1); margin-bottom: 2px; }
+.dskm-fileListItem { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 11.5px; line-height: 17px; }
+.dskm-fileListName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); color: var(--dsw-alias-label-secondary, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dskm-fileListSize { flex: none; color: var(--dsw-alias-label-tertiary, #8b93a1); font-variant-numeric: tabular-nums; }
+.dskm-previewBox { display: flex; flex-direction: column; gap: 6px; border-radius: 10px; padding: 10px 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); }
+.dskm-field { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 19px; }
+.dskm-fieldLabel { flex: none; min-width: 84px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-fieldValue { min-width: 0; color: var(--dsw-alias-label-primary, #1f2328); overflow-wrap: anywhere; }
+.dskm-rejectBox { display: flex; flex-direction: column; gap: 4px; border-radius: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 7%, transparent); }
+.dskm-rejectTitle { font-size: 12.5px; color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dskm-rejectText { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-rejectHint { margin: 0; font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
+.dskm-warnBox { display: flex; flex-direction: column; gap: 4px; border-radius: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 28%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 7%, transparent); font-size: 12.5px; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-warnText { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-infoBox { display: flex; flex-direction: column; gap: 3px; border-radius: 10px; padding: 10px 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); font-size: 12.5px; color: var(--dsw-alias-label-primary, #1f2328); }
+.dskm-check { display: inline-flex; align-items: center; gap: 7px; margin-top: 4px; font-size: 12px; color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer; }
+.dskm-check input { accent-color: var(--dsw-alias-brand-primary, #4f6ef7); }
+.dskm-modalActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.dskm-modalFoot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.dskm-doc { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.dskm-pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); color: var(--dsw-alias-label-primary, #1f2328); font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 12px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 52vh; }
+@media (max-width: 560px) { .dskm-headActions { width: 100%; } .dskm-rowHead { flex-wrap: wrap; } .dskm-rowActions { margin-left: auto; } .dskm-empty { flex-direction: column; align-items: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .dskm-btn, .dskm-rowMain, .dskm-iconBtn { transition: none; } }
+`;
+
+		// --------------------------------------------------------------- apply
+
+		/**
+		 * @param {any} ctx
+		 */
+		function apply(ctx) {
+			ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'skill-catalog: dictionaries');
+
+			const translate = ctx.locale.bind(NS);
+			bridge.translate = (key) => {
+				const value = translate(key);
+				return typeof value === 'string' ? value : key;
+			};
+			bridge.subscribe = (listener) => {
+				if (typeof ctx.locale.subscribe !== 'function') {
+					return undefined;
+				}
+				const unsubscribe = ctx.locale.subscribe(listener);
+				return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+			};
+
+			ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, SkillsPanel));
+
+			ctx.slots.inject('sidebar.panellist', () =>
+				ctx.slots.register(
+					{
+						name: 'sidebar.panellist',
+						id: PANEL_ID,
+						order: PANEL_ORDER,
+						label: () => t('nav'),
+					},
+					SidebarIcon,
+				),
+			);
+		}
+
+		return { inject: ['slots', 'locale'], apply };
+	},
+});

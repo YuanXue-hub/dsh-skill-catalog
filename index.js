@@ -1,0 +1,462 @@
+/**
+ * Host half of the skills manager.
+ *
+ * Exposes a small same-origin JSON API on the harness web server so the
+ * settings page can list, validate, install, read and delete user-level
+ * agent skills. Every request passes the harness connection trust fence
+ * (`ctx.connection.requestRejection`) before touching the filesystem.
+ *
+ * Routes (all under /dsh-skill-catalog):
+ *   GET    /skills              → roots + skills + folded usage
+ *   POST   /skills              → install { content } or { files }, overwrite?
+ *   POST   /skills/validate     → dry-run validation, always 200
+ *   GET    /skills/content      → read one document (?name=)
+ *   DELETE /skills/<name>       → delete a per-user skill
+ *   GET    /usage               → load counts folded from session logs
+ *
+ * @module dsh-skill-catalog
+ */
+
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+import { MAX_SKILL_FILE_BYTES, frontmatterBody, validateSkillDirectory, validateSkillDocument } from './lib/skill-file.js';
+import { lintSkill } from './lib/skill-lint.js';
+import { createSkillsStore, resolveConfiguredPath } from './lib/skills-store.js';
+import { createUsageIndex } from './lib/skill-usage.js';
+
+export const name = 'skill-catalog';
+
+export const inject = ['webServer', 'connection'];
+
+const BASE_PATH = '/dsh-skill-catalog';
+const SKILLS_PATH = `${BASE_PATH}/skills`;
+const VALIDATE_PATH = `${BASE_PATH}/skills/validate`;
+const CONTENT_PATH = `${BASE_PATH}/skills/content`;
+const USAGE_PATH = `${BASE_PATH}/usage`;
+
+/** JSON envelope limit: a 512 KiB document can double in size once escaped. */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+export function apply(ctx) {
+	const dshHome = resolveConfiguredPath(process.env.DSH_HOME, join(homedir(), '.dsh'));
+	const store = createSkillsStore({
+		dshHome,
+		agentsHome: resolveConfiguredPath(process.env.DSH_AGENTS_HOME, join(homedir(), '.agents')),
+	});
+	const usageIndex = createUsageIndex({ sessionsRoot: join(dshHome, 'sessions') });
+
+	/**
+	 * The trust fence, resolved lazily so a missing service fails closed.
+	 *
+	 * @param {import('node:http').IncomingMessage} req
+	 * @returns {number | undefined}
+	 */
+	function requestRejection(req) {
+		const connection = Reflect.get(ctx, 'connection');
+		if (connection === undefined || typeof connection.requestRejection !== 'function') {
+			return 403;
+		}
+		return connection.requestRejection(req);
+	}
+
+	/**
+	 * @param {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> | void} handler
+	 * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void}
+	 */
+	function route(handler) {
+		return (req, res) => {
+			const rejection = requestRejection(req);
+			if (rejection !== undefined) {
+				res.statusCode = rejection;
+				res.setHeader('cache-control', 'no-store');
+				res.end();
+				return;
+			}
+			Promise.resolve()
+				.then(() => handler(req, res))
+				.catch((error) => {
+					ctx.logger?.warn?.(error);
+					if (!res.headersSent) {
+						sendJson(res, 500, { ok: false, code: 'internal', message: error instanceof Error ? error.message : String(error) });
+						return;
+					}
+					res.end();
+				});
+		};
+	}
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: SKILLS_PATH,
+				handler: route(async (req, res) => {
+					if (req.method === 'GET') {
+						const [snapshot, usage] = await Promise.all([store.scan(), usageIndex.aggregate()]);
+						sendJson(res, 200, {
+							ok: true,
+							generatedAt: new Date().toISOString(),
+							home: store.home,
+							roots: snapshot.roots,
+							skills: snapshot.skills.map((skill) => ({
+								...skill,
+								usage: usage.usage[skill.name] ?? null,
+							})),
+							usage: {
+								scannedFiles: usage.scannedFiles,
+								skippedFiles: usage.skippedFiles,
+								truncated: usage.truncated,
+								failedFiles: usage.failedFiles,
+								decodeError: usage.decodeError,
+								hasZstd: usageIndex.hasZstd,
+								totalCalls: usage.totalCalls,
+								modelCalls: usage.modelCalls,
+								userCalls: usage.userCalls,
+								sessionsWithSkills: usage.sessionsWithSkills,
+								timeline: usage.timeline,
+								firstTime: usage.firstTime,
+								lastTime: usage.lastTime,
+								unused: unusedNames(snapshot.skills, usage.usage),
+							},
+							limits: { skillBytes: MAX_SKILL_FILE_BYTES, bodyBytes: MAX_BODY_BYTES },
+						});
+						return;
+					}
+					if (req.method === 'POST') {
+						await handleInstall(req, res);
+						return;
+					}
+					sendMethodNotAllowed(res, 'GET, POST');
+				}),
+			}),
+		'skill-catalog: GET/POST /skills',
+	);
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: VALIDATE_PATH,
+				handler: route(async (req, res) => {
+					if (req.method !== 'POST') {
+						sendMethodNotAllowed(res, 'POST');
+						return;
+					}
+					const body = await readJsonBody(req);
+					if (!body.ok) {
+						sendJson(res, body.status, { ok: false, code: body.code, message: body.message });
+						return;
+					}
+					const content = body.value?.content;
+					const files = body.value?.files;
+					if (Array.isArray(files)) {
+						const result = validateSkillDirectory(files);
+						if (!result.ok) {
+							sendJson(res, 200, {
+								ok: false,
+								reason: result.reason,
+								...(result.field === undefined ? {} : { field: result.field }),
+								...(result.message === undefined ? {} : { message: result.message }),
+							});
+							return;
+						}
+						sendJson(res, 200, {
+							ok: true,
+							skill: result.skill,
+							bytes: result.bytes,
+							files: result.files.length,
+							lint: lintResultBody(result.lint),
+						});
+						return;
+					}
+					if (typeof content !== 'string') {
+						sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'content' });
+						return;
+					}
+					const result = validateSkillDocument(content);
+					if (!result.ok) {
+						sendJson(res, 200, {
+							ok: false,
+							reason: result.reason,
+							...(result.field === undefined ? {} : { field: result.field }),
+							...(result.message === undefined ? {} : { message: result.message }),
+						});
+						return;
+					}
+					const lint = lintSkill({
+						name: result.skill.name,
+						description: result.skill.description,
+						...(result.skill.whenToUse === undefined ? {} : { whenToUse: result.skill.whenToUse }),
+						content: frontmatterBody(content),
+					});
+					sendJson(res, 200, { ok: true, skill: result.skill, bytes: result.bytes, lint: lintResultBody(lint) });
+				}),
+			}),
+		'skill-catalog: POST /skills/validate',
+	);
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: CONTENT_PATH,
+				handler: route(async (req, res) => {
+					if (req.method !== 'GET') {
+						sendMethodNotAllowed(res, 'GET');
+						return;
+					}
+					const url = new URL(req.url ?? '/', 'http://localhost');
+					const requested = url.searchParams.get('name');
+					if (requested === null || requested === '') {
+						sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
+						return;
+					}
+					const result = await store.read(requested);
+					if (!result.ok) {
+						sendJson(res, result.code === 'not-found' ? 404 : result.code === 'too-large' ? 413 : 500, { ok: false, code: result.code });
+						return;
+					}
+					sendJson(res, 200, { ok: true, name: result.name, path: result.path, content: result.content, size: result.size });
+				}),
+			}),
+		'skill-catalog: GET /skills/content',
+	);
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'prefix',
+				path: SKILLS_PATH,
+				handler: route(async (req, res) => {
+					if (req.method !== 'DELETE') {
+						sendMethodNotAllowed(res, 'DELETE');
+						return;
+					}
+					const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+					const suffix = pathname.slice(`${SKILLS_PATH}/`.length);
+					if (suffix === '' || suffix.includes('/')) {
+						sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
+						return;
+					}
+					let requested;
+					try {
+						requested = decodeURIComponent(suffix);
+					} catch {
+						sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'name' });
+						return;
+					}
+					const result = await store.remove(requested);
+					if (!result.ok) {
+						const status =
+							result.code === 'not-found'
+								? 404
+								: result.code === 'not-editable' || result.code === 'unsafe-target'
+									? 409
+									: result.code === 'invalid-name'
+										? 400
+										: 500;
+						sendJson(res, status, { ok: false, code: result.code });
+						return;
+					}
+					sendJson(res, 200, { ok: true, name: result.name, format: result.format, path: result.path, shadows: result.shadows });
+				}),
+			}),
+		'skill-catalog: DELETE /skills/:name',
+	);
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: USAGE_PATH,
+				handler: route(async (req, res) => {
+					if (req.method !== 'GET') {
+						sendMethodNotAllowed(res, 'GET');
+						return;
+					}
+					const [result, snapshot] = await Promise.all([usageIndex.aggregate(), store.scan()]);
+					sendJson(res, 200, {
+						ok: true,
+						sessionsRoot: usageIndex.sessionsRoot,
+						usage: result.usage,
+						timeline: result.timeline,
+						scannedFiles: result.scannedFiles,
+						skippedFiles: result.skippedFiles,
+						truncated: result.truncated,
+						failedFiles: result.failedFiles,
+						decodeError: result.decodeError,
+						hasZstd: usageIndex.hasZstd,
+						totalCalls: result.totalCalls,
+						modelCalls: result.modelCalls,
+						userCalls: result.userCalls,
+						sessionsWithSkills: result.sessionsWithSkills,
+						firstTime: result.firstTime,
+						lastTime: result.lastTime,
+						unused: unusedNames(snapshot.skills, result.usage),
+					});
+				}),
+			}),
+		'skill-catalog: GET /usage',
+	);
+
+	/**
+	 * @param {import('node:http').IncomingMessage} req
+	 * @param {import('node:http').ServerResponse} res
+	 */
+	async function handleInstall(req, res) {
+		const body = await readJsonBody(req);
+		if (!body.ok) {
+			sendJson(res, body.status, { ok: false, code: body.code, message: body.message });
+			return;
+		}
+		const content = body.value?.content;
+		const files = body.value?.files;
+		const overwrite = body.value?.overwrite === true;
+
+		let result;
+		if (Array.isArray(files)) {
+			result = await store.installDirectory({ files, overwrite });
+		} else {
+			if (typeof content !== 'string') {
+				sendJson(res, 400, { ok: false, code: 'invalid-payload', field: 'content' });
+				return;
+			}
+			result = await store.install({ content, overwrite });
+		}
+
+		if (result.ok) {
+			sendJson(res, 201, { ok: true, skill: result.skill, replaced: result.replaced, shadows: result.shadows });
+			return;
+		}
+		const status =
+			result.code === 'exists'
+				? 409
+				: result.code === 'unsafe-target'
+					? 409
+					: result.code === 'invalid-skill'
+						? result.reason === 'too-large'
+							? 413
+							: 422
+						: 500;
+		sendJson(res, status, { ok: false, ...result });
+	}
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} status
+ * @param {unknown} payload
+ */
+function sendJson(res, status, payload) {
+	const body = JSON.stringify(payload);
+	res.statusCode = status;
+	res.setHeader('content-type', 'application/json; charset=utf-8');
+	res.setHeader('cache-control', 'no-store');
+	res.setHeader('content-length', Buffer.byteLength(body));
+	res.end(body);
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @param {string} allow
+ */
+function sendMethodNotAllowed(res, allow) {
+	res.statusCode = 405;
+	res.setHeader('allow', allow);
+	res.setHeader('cache-control', 'no-store');
+	res.end();
+}
+
+/**
+ * Read a bounded JSON body. Oversized bodies are drained rather than
+ * destroyed so the 413 response can still reach the browser.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {Promise<{ ok: true, value: any } | { ok: false, status: number, code: string, message?: string }>}
+ */
+async function readJsonBody(req) {
+	const contentType = String(req.headers['content-type'] ?? '')
+		.split(';')[0]
+		.trim()
+		.toLowerCase();
+	if (contentType !== 'application/json') {
+		return { ok: false, status: 415, code: 'unsupported-media-type', message: 'content-type must be application/json' };
+	}
+	const declared = Number(req.headers['content-length'] ?? '');
+	if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+		drain(req);
+		return { ok: false, status: 413, code: 'body-too-large' };
+	}
+
+	const chunks = [];
+	let size = 0;
+	let overflow = false;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > MAX_BODY_BYTES) {
+			overflow = true;
+			chunks.length = 0;
+			continue;
+		}
+		if (!overflow) {
+			chunks.push(chunk);
+		}
+	}
+	if (overflow) {
+		return { ok: false, status: 413, code: 'body-too-large' };
+	}
+	const text = Buffer.concat(chunks).toString('utf8');
+	if (text.trim() === '') {
+		return { ok: false, status: 400, code: 'empty-body' };
+	}
+	try {
+		return { ok: true, value: JSON.parse(text) };
+	} catch {
+		return { ok: false, status: 400, code: 'invalid-json' };
+	}
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ */
+function drain(req) {
+	req.resume();
+}
+
+/**
+ * Wire shape for one skill's lint result.
+ *
+ * @param {{ hints: any[], catalogLine: string, descriptionLength: number, bodyLength: number }} lint
+ * @returns {{ hints: any[], catalogLine: string, descriptionLength: number, bodyLength: number }}
+ */
+function lintResultBody(lint) {
+	return {
+		hints: lint.hints,
+		catalogLine: lint.catalogLine,
+		descriptionLength: lint.descriptionLength,
+		bodyLength: lint.bodyLength,
+	};
+}
+
+/**
+ * Installed skills with no recorded load. Bundled and read-only entries are
+ * included: "never loaded" is a fact about the catalog, not about ownership.
+ *
+ * @param {{ name: string, invalid?: boolean }[]} skills
+ * @param {Record<string, { calls: number }>} usage
+ * @returns {string[]}
+ */
+function unusedNames(skills, usage) {
+	const out = [];
+	for (const skill of skills) {
+		if (skill.invalid === true) {
+			continue;
+		}
+		const entry = usage[skill.name];
+		if (entry === undefined || entry.calls <= 0) {
+			out.push(skill.name);
+		}
+	}
+	return out;
+}
