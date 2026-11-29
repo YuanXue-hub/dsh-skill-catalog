@@ -43,5 +43,8 @@
         "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
+  },
+  "scripts": {
+    "test": "node test/store.test.mjs && node test/api.test.mjs && node test/market.test.mjs && node test/render.test.mjs"
   }
 }

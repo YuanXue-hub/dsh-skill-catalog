@@ -25,7 +25,11 @@ window.__ModuleLoader__.load({
 		const API_ROOT = 'dsh-skill-catalog';
 		const MAX_SKILL_BYTES = 512 * 1024;
 		/** Mirror of the host's MAX_SKILL_DIRECTORY_BYTES, for pre-flight checks. */
-		const MAX_SKILL_DIRECTORY_BYTES = 4 * 1024 * 1024;
+		const MAX_SKILL_DIRECTORY_BYTES = 8 * 1024 * 1024;
+		/** Mirror of the host's MAX_UNPACK_BYTES: the largest .zip we upload. */
+		const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
+		/** Catalog used when the source field is left empty; mirrors the host. */
+		const DEFAULT_MARKET_SOURCE = 'anthropics/skills';
 		/** Mirror of the host's MAX_SKILL_DIRECTORY_FILES. */
 		const MAX_SKILL_DIRECTORY_FILES = 200;
 		/** The document the harness looks for inside a directory-style skill. */
@@ -44,6 +48,7 @@ window.__ModuleLoader__.load({
 			nav: 'Skills',
 			tabSkills: 'Skills',
 			tabMonitor: 'Usage',
+			tabInstall: 'Install',
 			searchPlaceholder: 'Search by name or description',
 			searchClear: 'Clear',
 			countLabel: '{count} skills',
@@ -63,13 +68,15 @@ window.__ModuleLoader__.load({
 			emptyMatchTitle: 'No skills match',
 			emptyMatchBody: 'Try another search term, or clear the filters.',
 			title: 'Skills',
-			subtitle: 'Skills this machine offers the assistant — with real load counts from session logs. Drop a SKILL.md to add your own.',
+			subtitle: 'Skills this machine offers the assistant — with real load counts from session logs.',
 			refresh: 'Refresh',
 			uploadBtn: 'Upload skill',
 			uploadFolderBtn: 'Upload folder',
+			uploadZipBtn: 'Upload .zip file',
 			loadingLabel: 'Loading skills…',
 			emptyTitle: 'No skills installed yet',
-			emptyBody: 'Upload a Markdown skill file, or drop one on this page.',
+			emptyBody: 'Install a skill folder or a .zip package, or pick one from the catalog.',
+			emptyInstall: 'Choose a folder',
 			retry: 'Try again',
 			loadError: 'Could not load skills.',
 			installRoot: 'Installed into {path}',
@@ -95,6 +102,10 @@ window.__ModuleLoader__.load({
 			uploadFolderHint: 'A folder containing SKILL.md at its root and any scripts, templates or assets it needs. The folder name does not matter: the skill is stored under the name inside SKILL.md.',
 			uploadParsing: 'Checking the file…',
 			uploadFolderParsing: 'Checking the folder…',
+			uploadZipTitle: 'Install from a .zip package',
+			uploadZipHint: 'A .zip whose root contains SKILL.md, plus any scripts or assets it needs. Nested one folder deep is fine: the wrapper folder is stripped.',
+			uploadZipParsing: 'Unpacking the archive…',
+			uploadZipRejected: 'This archive cannot be installed yet.',
 			uploadRejected: 'This file cannot be installed yet.',
 			uploadFolderRejected: 'This folder cannot be installed yet.',
 			filesLabel: 'Files',
@@ -117,7 +128,27 @@ window.__ModuleLoader__.load({
 			shadowsBody: 'A read-only skill with the same name already exists; yours takes priority for new sessions.',
 			doInstall: 'Install',
 			installing: 'Installing…',
-			dropHere: 'Drop the skill file to upload',
+			dropHere: 'Drop the skill folder or .zip to install',
+			errNotZip: 'Choose a .zip file, or drop a skill folder.',
+			errZipTooLarge: 'That archive is larger than {limit}.',
+			installLocalTitle: 'Local install',
+			installLocalHint: 'Install a skill from this machine: pick its folder, or an archive that contains it.',
+			installLocalDropHint: 'You can also drop a folder or a .zip anywhere on this page.',
+			marketTitle: 'Skill catalog',
+			marketHint: 'Lists skills published in a GitHub repository — every folder with a SKILL.md at its root is one entry. Downloads and installs the whole folder.',
+			marketSourceLabel: 'Repository',
+			marketLoad: 'Load catalog',
+			marketReload: 'Reload catalog',
+			marketLoading: 'Loading…',
+			marketFailed: 'Could not load this catalog.',
+			marketSearchPlaceholder: 'Filter by name or path',
+			marketCount: '{count} skills in this catalog',
+			marketEmpty: 'No skill in this catalog matches the filter.',
+			marketInvalid: 'Invalid',
+			marketTooLarge: 'Too large',
+			marketInstall: 'Install',
+			marketOverwrite: 'Replace',
+			marketConflictNote: 'A skill named "{name}" is already installed.',
 			errNetwork: 'Cannot reach the local host service. Try reloading the page.',
 			errHttp: 'The host answered with status {status}.',
 			errFileTooLarge: 'That file is larger than {limit}.',
@@ -208,6 +239,7 @@ window.__ModuleLoader__.load({
 			nav: '技能',
 			tabSkills: '技能',
 			tabMonitor: '监控',
+			tabInstall: '安装',
 			searchPlaceholder: '搜索名称或描述',
 			searchClear: '清除',
 			countLabel: '{count} 个技能',
@@ -231,9 +263,11 @@ window.__ModuleLoader__.load({
 			refresh: '刷新',
 			uploadBtn: '上传技能',
 			uploadFolderBtn: '上传文件夹',
+			uploadZipBtn: '上传 .zip 压缩包',
 			loadingLabel: '正在加载技能…',
 			emptyTitle: '还没有安装技能',
-			emptyBody: '上传一个 Markdown 技能文件，或直接把它拖到这个页面。',
+			emptyBody: '安装一个技能文件夹或 .zip 压缩包，也可以从市场里挑一个。',
+			emptyInstall: '选择文件夹',
 			retry: '重试',
 			loadError: '加载技能失败。',
 			installRoot: '安装位置：{path}',
@@ -259,6 +293,10 @@ window.__ModuleLoader__.load({
 			uploadFolderHint: '一个根目录下包含 SKILL.md 的文件夹，以及它需要的脚本、模板或资源。文件夹名不重要，技能会以 SKILL.md 里写的 name 保存。',
 			uploadParsing: '正在检查文件…',
 			uploadFolderParsing: '正在检查文件夹…',
+			uploadZipTitle: '从 .zip 压缩包安装',
+			uploadZipHint: '压缩包根目录里要有 SKILL.md，以及它需要的脚本和资源。多套一层文件夹也可以，外层目录会自动去掉。',
+			uploadZipParsing: '正在解压…',
+			uploadZipRejected: '这个压缩包暂时不能安装。',
 			uploadRejected: '这个文件还不能安装。',
 			uploadFolderRejected: '这个文件夹还不能安装。',
 			filesLabel: '文件',
@@ -281,7 +319,27 @@ window.__ModuleLoader__.load({
 			shadowsBody: '只读目录里已有同名技能，新会话会优先使用你的这个。',
 			doInstall: '安装',
 			installing: '正在安装…',
-			dropHere: '松开即可上传技能文件',
+			dropHere: '松开即可安装技能文件夹或 .zip',
+			errNotZip: '请选择 .zip 压缩包，或拖入技能文件夹。',
+			errZipTooLarge: '这个压缩包大于 {limit}。',
+			installLocalTitle: '本地安装',
+			installLocalHint: '从这台机器安装技能：选择它的文件夹，或选择包含它的压缩包。',
+			installLocalDropHint: '也可以把文件夹或 .zip 拖到页面任意位置。',
+			marketTitle: '技能市场',
+			marketHint: '列出一个 GitHub 仓库里发布的技能——根目录带 SKILL.md 的文件夹就是一个条目。安装时会下载整个文件夹。',
+			marketSourceLabel: '仓库',
+			marketLoad: '加载市场',
+			marketReload: '刷新市场',
+			marketLoading: '正在加载…',
+			marketFailed: '这个市场加载失败。',
+			marketSearchPlaceholder: '按名称或路径过滤',
+			marketCount: '市场里共 {count} 个技能',
+			marketEmpty: '没有匹配这个过滤条件的技能。',
+			marketInvalid: '不合法',
+			marketTooLarge: '体积过大',
+			marketInstall: '安装',
+			marketOverwrite: '覆盖',
+			marketConflictNote: '已经安装了同名技能「{name}」。',
 			errNetwork: '无法连接本机服务，请刷新页面后重试。',
 			errHttp: '本机服务返回状态 {status}。',
 			errFileTooLarge: '文件超过 {limit}。',
@@ -466,6 +524,22 @@ window.__ModuleLoader__.load({
 				return t('errHttp', { status: result.status });
 			}
 			return t('errGeneric');
+		}
+
+		/**
+		 * Size of one uploaded file, whether it travels as text or base64.
+		 *
+		 * @param {{ content?: string, base64?: string }} file
+		 * @returns {number}
+		 */
+		function fileBytes(file) {
+			if (typeof file.content === 'string') {
+				return new Blob([file.content]).size;
+			}
+			if (typeof file.base64 === 'string') {
+				return Math.floor((file.base64.length * 3) / 4);
+			}
+			return 0;
 		}
 
 		/**
@@ -1379,7 +1453,7 @@ window.__ModuleLoader__.load({
 			const [errorText, setErrorText] = useState('');
 			const [notice, setNotice] = useState(/** @type {{ tone: string, text: string } | null} */ (null));
 			const [draft, setDraft] = useState(
-				/** @type {null | { kind: 'file' | 'folder', filename: string, content?: string, files?: { path: string, content: string }[], totalBytes?: number, checking: boolean, overwrite: boolean, validation: any }} */ (null),
+				/** @type {null | { kind: 'folder' | 'zip', filename: string, files: { path: string, content?: string, base64?: string }[], totalBytes?: number, checking: boolean, overwrite: boolean, validation: any }} */ (null),
 			);
 			const [installing, setInstalling] = useState(false);
 			const [preview, setPreview] = useState(/** @type {null | { name: string, loading: boolean, content?: string, path?: string, error?: string }} */ (null));
@@ -1392,8 +1466,17 @@ window.__ModuleLoader__.load({
 			const [pending, setPending] = useState(/** @type {string | null} */ (null));
 			const [dragging, setDragging] = useState(false);
 			const dragDepth = useRef(0);
-			const fileInput = useRef(/** @type {HTMLInputElement | null} */ (null));
 			const folderInput = useRef(/** @type {HTMLInputElement | null} */ (null));
+			const zipInput = useRef(/** @type {HTMLInputElement | null} */ (null));
+
+			const [marketSource, setMarketSource] = useState(DEFAULT_MARKET_SOURCE);
+			const [marketPhase, setMarketPhase] = useState(/** @type {'idle' | 'loading' | 'ready' | 'error'} */ ('idle'));
+			const [marketError, setMarketError] = useState('');
+			const [marketSkills, setMarketSkills] = useState(/** @type {any[]} */ ([]));
+			const [marketMeta, setMarketMeta] = useState(/** @type {null | { source: any, archive: any }} */ (null));
+			const [marketQuery, setMarketQuery] = useState('');
+			const [marketBusy, setMarketBusy] = useState(/** @type {string | null} */ (null));
+			const [marketConflict, setMarketConflict] = useState(/** @type {string | null} */ (null));
 
 			const load = useCallback(async () => {
 				setPhase((current) => (current === 'ready' ? current : 'loading'));
@@ -1406,6 +1489,7 @@ window.__ModuleLoader__.load({
 				}
 				setPhase('error');
 				setErrorText(describe(result));
+				// eslint-disable-next-line react-hooks/exhaustive-deps
 			}, []);
 
 			useEffect(() => {
@@ -1420,45 +1504,12 @@ window.__ModuleLoader__.load({
 				return () => clearTimeout(timer);
 			}, [notice]);
 
-			const openFilePicker = useCallback(() => {
-				fileInput.current?.click();
-			}, []);
-
 			const openFolderPicker = useCallback(() => {
 				folderInput.current?.click();
 			}, []);
 
-			const acceptFile = useCallback(async (file) => {
-				if (!file) {
-					return;
-				}
-				if (!/\.md$/i.test(file.name)) {
-					setNotice({ tone: 'error', text: t('errNotMarkdown') });
-					return;
-				}
-				if (file.size > MAX_SKILL_BYTES) {
-					setNotice({ tone: 'error', text: t('errFileTooLarge', { limit: formatBytes(MAX_SKILL_BYTES) }) });
-					return;
-				}
-				let content;
-				try {
-					content = await file.text();
-				} catch {
-					setNotice({ tone: 'error', text: t('errReadFile') });
-					return;
-				}
-				setDraft({ kind: 'file', filename: file.name, content, checking: true, overwrite: false, validation: null });
-				const result = await api('POST', 'skills/validate', { content });
-				setDraft((current) => {
-					if (current === null || current.kind !== 'file' || current.content !== content) {
-						return current;
-					}
-					const validation =
-						result.ok && result.data !== undefined
-							? { ok: true, skill: result.data.skill, bytes: result.data.bytes }
-							: { ok: false, reason: result.data?.reason ?? result.code, field: result.data?.field, message: result.data?.message };
-					return { ...current, checking: false, validation };
-				});
+			const openZipPicker = useCallback(() => {
+				zipInput.current?.click();
 			}, []);
 
 			const acceptFolder = useCallback(
@@ -1524,16 +1575,87 @@ window.__ModuleLoader__.load({
 				[],
 			);
 
+			const acceptZip = useCallback(async (file) => {
+				if (!file) {
+					return;
+				}
+				if (!/\.zip$/i.test(file.name)) {
+					setNotice({ tone: 'error', text: t('errNotZip') });
+					return;
+				}
+				if (file.size > MAX_ARCHIVE_BYTES) {
+					setNotice({ tone: 'error', text: t('errZipTooLarge', { limit: formatBytes(MAX_ARCHIVE_BYTES) }) });
+					return;
+				}
+				let buffer;
+				try {
+					buffer = await file.arrayBuffer();
+				} catch {
+					setNotice({ tone: 'error', text: t('errReadFile') });
+					return;
+				}
+				setDraft({
+					kind: 'zip',
+					filename: file.name,
+					files: [],
+					totalBytes: buffer.byteLength,
+					checking: true,
+					overwrite: false,
+					validation: null,
+				});
+				let response;
+				try {
+					response = await fetch(endpoint('skills/unpack'), {
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/zip' },
+						body: buffer,
+					});
+				} catch (error) {
+					setDraft((current) => (current === null ? current : { ...current, checking: false, validation: { ok: false, reason: 'network-error', message: String(error) } }));
+					return;
+				}
+				const text = await response.text().catch(() => '');
+				let data;
+				try {
+					data = text === '' ? undefined : JSON.parse(text);
+				} catch {
+					data = undefined;
+				}
+				const unpacked = response.ok && data?.ok === true;
+				setDraft((current) => {
+					if (current === null || current.kind !== 'zip' || current.filename !== file.name) {
+						return current;
+					}
+					if (!unpacked) {
+						return {
+							...current,
+							checking: false,
+							validation: {
+								ok: false,
+								reason: data?.reason ?? data?.code ?? `http-${response.status}`,
+								field: data?.field,
+								message: data?.message,
+							},
+						};
+					}
+					const unpackedFiles = Array.isArray(data.files) ? data.files : [];
+					return {
+						...current,
+						checking: false,
+						files: unpackedFiles,
+						totalBytes: typeof data.bytes === 'number' ? data.bytes : current.totalBytes,
+						validation: { ok: true, skill: data.skill, bytes: data.bytes, files: unpackedFiles },
+					};
+				});
+			}, []);
+
 			const install = useCallback(async () => {
 				if (draft === null || draft.validation?.ok !== true) {
 					return;
 				}
 				setInstalling(true);
-				const payload =
-					draft.kind === 'folder'
-						? { files: draft.files, overwrite: draft.overwrite === true }
-						: { content: draft.content, overwrite: draft.overwrite === true };
-				const result = await api('POST', 'skills', payload);
+				const result = await api('POST', 'skills', { files: draft.files, overwrite: draft.overwrite === true });
 				setInstalling(false);
 				if (result.ok && result.data !== undefined) {
 					const name = result.data.skill?.name ?? draft.validation.skill.name;
@@ -1596,6 +1718,52 @@ window.__ModuleLoader__.load({
 				});
 			}, []);
 
+			const loadMarket = useCallback(
+				async (sourceInput) => {
+					const source = (typeof sourceInput === 'string' ? sourceInput : marketSource).trim() || DEFAULT_MARKET_SOURCE;
+					setMarketPhase('loading');
+					setMarketError('');
+					setMarketConflict(null);
+					const result = await api('GET', `market?source=${encodeURIComponent(source)}`);
+					if (result.ok && result.data !== undefined) {
+						setMarketSkills(Array.isArray(result.data.skills) ? result.data.skills : []);
+						setMarketMeta({ source: result.data.source, archive: result.data.archive });
+						setMarketPhase('ready');
+						return;
+					}
+					setMarketPhase('error');
+					setMarketError(describe(result));
+				},
+				[marketSource],
+			);
+
+			const installFromMarket = useCallback(
+				async (skill, overwrite) => {
+					const source = marketMeta?.source;
+					const sourceText =
+						source === undefined || source === null
+							? marketSource
+							: `${source.owner}/${source.repo}` + (typeof source.ref === 'string' ? `@${source.ref}` : '');
+					setMarketBusy(skill.path);
+					const result = await api('POST', 'market', { source: sourceText, path: skill.path, overwrite: overwrite === true });
+					setMarketBusy(null);
+					if (result.ok && result.data !== undefined) {
+						setMarketConflict(null);
+						const name = result.data.skill?.name ?? skill.name;
+						setNotice({ tone: 'ok', text: t(result.data.replaced === true ? 'replacedNotice' : 'installedNotice', { name }) });
+						await load();
+						return;
+					}
+					if (result.code === 'exists') {
+						setMarketConflict(skill.path);
+						setNotice({ tone: 'error', text: t('marketConflictNote', { name: skill.name }) });
+						return;
+					}
+					setNotice({ tone: 'error', text: `${t('installFailed')} ${describe(result)}` });
+				},
+				[load, marketMeta, marketSource],
+			);
+
 			const skills = Array.isArray(snapshot?.skills) ? snapshot.skills : [];
 			const installRoot = Array.isArray(snapshot?.roots) ? snapshot.roots.find((root) => root.editable === true)?.display ?? '~/.dsh/skills' : '~/.dsh/skills';
 			const conflictName =
@@ -1623,34 +1791,180 @@ window.__ModuleLoader__.load({
 			});
 			const narrowed = needle !== '' || filter !== 'all';
 
+			const marketNeedle = marketQuery.trim().toLowerCase();
+			const marketVisible = marketSkills.filter((skill) => {
+				if (marketNeedle === '') {
+					return true;
+				}
+				const haystack = [skill.name, skill.path, skill.description].filter((part) => typeof part === 'string').join(' ').toLowerCase();
+				return haystack.includes(marketNeedle);
+			});
+			const marketLabel =
+				marketMeta === null || marketMeta.source === null || marketMeta.source === undefined
+					? ''
+					: `${marketMeta.source.owner}/${marketMeta.source.repo}` + (typeof marketMeta.source.ref === 'string' ? `@${marketMeta.source.ref}` : '');
+
 			/** @type {React.ReactNode[]} */
-			const headerActions = [];
-			if (view === 'skills') {
-				headerActions.push(
-					h(
-						'button',
-						{ key: 'upload-folder', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openFolderPicker },
-						h('span', null, t('uploadFolderBtn')),
-					),
-					h(
-						'button',
-						{ key: 'upload', type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-						h('span', null, t('uploadBtn')),
-					),
-				);
-			}
-			headerActions.push(
+			const headerActions = [
 				h(
 					'button',
 					{ key: 'refresh', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load(), disabled: phase === 'loading' },
 					h('span', null, t('refresh')),
 				),
-			);
+			];
 
 			const TABS = [
 				{ id: 'skills', label: t('tabSkills') },
 				{ id: 'monitor', label: t('tabMonitor') },
+				{ id: 'install', label: t('tabInstall') },
 			];
+
+			const marketSection = h(
+				'section',
+				{ className: 'dskm-panel' },
+				h('div', { className: 'dskm-panelHead' },
+					h('h3', { className: 'dskm-panelTitle' }, t('marketTitle')),
+					marketLabel === ''
+						? null
+						: h('span', { className: 'dskm-panelMeta' }, marketLabel),
+				),
+				h('p', { className: 'dskm-panelHint' }, t('marketHint')),
+				h(
+					'div',
+					{ className: 'dskm-marketBar' },
+					h(
+						'label',
+						{ className: 'dskm-marketField' },
+						h('span', { className: 'dskm-marketFieldLabel' }, t('marketSourceLabel')),
+						h('input', {
+							className: 'dskm-marketInput',
+							type: 'text',
+							value: marketSource,
+							placeholder: DEFAULT_MARKET_SOURCE,
+							spellCheck: false,
+							onChange: (event) => setMarketSource(event.target.value),
+							onKeyDown: (event) => {
+								if (event.key === 'Enter') {
+									event.preventDefault();
+									void loadMarket();
+								}
+							},
+						}),
+					),
+					h(
+						'button',
+						{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: () => void loadMarket(), disabled: marketPhase === 'loading' },
+						marketPhase === 'loading' ? t('marketLoading') : marketPhase === 'ready' ? t('marketReload') : t('marketLoad'),
+					),
+				),
+				marketPhase === 'error'
+					? h(
+							'div',
+							{ className: 'dskm-errorBox' },
+							h('p', { className: 'dskm-errorText' }, `${t('marketFailed')} ${marketError}`),
+							h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void loadMarket() }, t('retry')),
+						)
+					: null,
+				marketPhase === 'ready'
+					? [
+							h(
+								'div',
+								{ className: 'dskm-marketTools' },
+								h(
+									'label',
+									{ className: 'dskm-search' },
+									h('span', { className: 'dskm-searchIcon', 'aria-hidden': 'true' }, h(IconSearch, { size: 14 })),
+									h('input', {
+										className: 'dskm-searchInput',
+										type: 'search',
+										value: marketQuery,
+										placeholder: t('marketSearchPlaceholder'),
+										'aria-label': t('marketSearchPlaceholder'),
+										onChange: (event) => setMarketQuery(event.target.value),
+									}),
+									marketQuery === ''
+										? null
+										: h(
+												'button',
+												{ type: 'button', className: 'dskm-searchClear', onClick: () => setMarketQuery(''), 'aria-label': t('searchClear') },
+												t('searchClear'),
+											),
+								),
+								h(
+									'span',
+									{ className: 'dskm-count' },
+									marketNeedle === ''
+										? t('marketCount', { count: marketSkills.length })
+										: t('countFiltered', { shown: marketVisible.length, total: marketSkills.length }),
+								),
+							),
+							marketVisible.length === 0
+								? h('p', { className: 'dskm-panelHint' }, t('marketEmpty'))
+								: h(
+										'ul',
+										{ className: 'dskm-marketList' },
+										marketVisible.map((skill) =>
+											h(
+												'li',
+												{ key: skill.path, className: 'dskm-marketRow' },
+												h(
+													'div',
+													{ className: 'dskm-marketMain' },
+													h('div', { className: 'dskm-marketName' }, skill.name),
+													typeof skill.description === 'string' && skill.description !== ''
+														? h('p', { className: 'dskm-marketDesc' }, skill.description)
+														: null,
+													h(
+														'div',
+														{ className: 'dskm-marketTags' },
+														h('span', { className: 'dskm-chip' }, skill.path),
+														h('span', { className: 'dskm-chip dskm-chip--muted' }, t('fileCount', { count: skill.files })),
+														h('span', { className: 'dskm-chip dskm-chip--muted' }, formatBytes(skill.bytes ?? 0)),
+													),
+												),
+												h(
+													'div',
+													{ className: 'dskm-marketSide' },
+													skill.valid === false
+														? h('span', { className: 'dskm-chip dskm-chip--warn' }, t('marketInvalid'))
+														: skill.oversized === true
+															? h('span', { className: 'dskm-chip dskm-chip--warn' }, t('marketTooLarge'))
+															: marketConflict === skill.path
+															? [
+																	h(
+																		'button',
+																		{
+																			key: 'overwrite',
+																			type: 'button',
+																			className: 'dskm-btn dskm-btn--primary dskm-btn--sm',
+																			disabled: marketBusy !== null,
+																			onClick: () => void installFromMarket(skill, true),
+																		},
+																		marketBusy === skill.path ? t('installing') : t('marketOverwrite'),
+																	),
+																	h(
+																		'button',
+																		{ key: 'cancel', type: 'button', className: 'dskm-btn dskm-btn--ghost dskm-btn--sm', onClick: () => setMarketConflict(null) },
+																		t('cancel'),
+																	),
+																]
+															: h(
+																	'button',
+																	{
+																		type: 'button',
+																		className: 'dskm-btn dskm-btn--ghost dskm-btn--sm',
+																		disabled: marketBusy !== null,
+																		onClick: () => void installFromMarket(skill, false),
+																	},
+																	marketBusy === skill.path ? t('installing') : t('marketInstall'),
+																),
+												),
+											),
+										),
+									),
+						]
+					: null,
+			);
 
 			return h(
 				'div',
@@ -1688,7 +2002,14 @@ window.__ModuleLoader__.load({
 							return;
 						}
 						const file = event.dataTransfer?.files?.[0];
-						void acceptFile(file);
+						if (file === undefined || file === null) {
+							return;
+						}
+						if (/\.zip$/i.test(file.name)) {
+							void acceptZip(file);
+							return;
+						}
+						setNotice({ tone: 'error', text: t('errNotZip') });
 					},
 				},
 				h('style', null, CSS),
@@ -1780,6 +2101,26 @@ window.__ModuleLoader__.load({
 							)
 						: null,
 					view === 'monitor' && phase === 'ready' ? h(Dashboard, { skills, usage: snapshot?.usage ?? null }) : null,
+					view === 'install'
+						? h(
+								'div',
+								{ className: 'dskm-install' },
+								h(
+									'section',
+									{ className: 'dskm-panel' },
+									h('div', { className: 'dskm-panelHead' }, h('h3', { className: 'dskm-panelTitle' }, t('installLocalTitle'))),
+									h('p', { className: 'dskm-panelHint' }, t('installLocalHint')),
+									h(
+										'div',
+										{ className: 'dskm-installActions' },
+										h('button', { type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFolderPicker }, t('uploadFolderBtn')),
+										h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openZipPicker }, t('uploadZipBtn')),
+										h('span', { className: 'dskm-installHint' }, t('installLocalDropHint')),
+									),
+								),
+								marketSection,
+							)
+						: null,
 					notice === null ? null : h('div', { className: `dskm-notice dskm-notice--${notice.tone}`, role: 'status' }, notice.text),
 					phase === 'loading' ? h('div', { className: 'dskm-loading' }, t('loadingLabel')) : null,
 					phase === 'error'
@@ -1800,11 +2141,7 @@ window.__ModuleLoader__.load({
 									h('h3', { className: 'dskm-emptyTitle' }, t('emptyTitle')),
 									h('p', { className: 'dskm-emptyBody' }, t('emptyBody')),
 								),
-								h(
-									'button',
-									{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-
-								),
+								h('button', { type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFolderPicker }, t('emptyInstall')),
 							)
 						: null,
 					view === 'skills' && phase === 'ready' && skills.length > 0 && visible.length === 0
@@ -1857,17 +2194,6 @@ window.__ModuleLoader__.load({
 				h('p', { className: 'dskm-foot' }, t('installRoot', { path: installRoot })),
 				dragging ? h('div', { className: 'dskm-dropzone' }, h(IconUpload, { size: 26 }), h('span', null, t('dropHere'))) : null,
 				h('input', {
-					ref: fileInput,
-					type: 'file',
-					accept: '.md,text/markdown',
-					className: 'dskm-hiddenInput',
-					onChange: (event) => {
-						const file = event.target.files?.[0];
-						event.target.value = '';
-						void acceptFile(file);
-					},
-				}),
-				h('input', {
 					ref: folderInput,
 					type: 'file',
 					// @ts-ignore webkitdirectory is a non-standard attribute
@@ -1885,15 +2211,26 @@ window.__ModuleLoader__.load({
 						void acceptFolder(files, root);
 					},
 				}),
+				h('input', {
+					ref: zipInput,
+					type: 'file',
+					accept: '.zip,application/zip',
+					className: 'dskm-hiddenInput',
+					onChange: (event) => {
+						const file = event.target.files?.[0];
+						event.target.value = '';
+						void acceptZip(file);
+					},
+				}),
 				draft === null
 					? null
 					: h(
 							Modal,
 							{
-								title: draft.kind === 'folder' ? t('uploadFolderTitle') : t('uploadTitle'),
+								title: draft.kind === 'folder' ? t('uploadFolderTitle') : t('uploadZipTitle'),
 								onClose: () => (installing ? undefined : setDraft(null)),
 							},
-							h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderHint') : t('uploadHint')),
+							h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderHint') : t('uploadZipHint')),
 							h(
 								'div',
 								{ className: 'dskm-fileRow' },
@@ -1901,13 +2238,11 @@ window.__ModuleLoader__.load({
 								h(
 									'span',
 									{ className: 'dskm-fileSize' },
-									draft.kind === 'folder'
-										? `${formatBytes(draft.totalBytes ?? 0)} · ${t('fileCount', { count: draft.files?.length ?? 0 })}`
-										: formatBytes(new Blob([draft.content ?? '']).size),
+									`${formatBytes(draft.totalBytes ?? 0)} · ${t('fileCount', { count: draft.files?.length ?? 0 })}`,
 								),
 							),
 							draft.checking
-								? h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderParsing') : t('uploadParsing'))
+								? h('p', { className: 'dskm-modalHint' }, draft.kind === 'folder' ? t('uploadFolderParsing') : t('uploadZipParsing'))
 								: draft.validation?.ok === true
 									? h(
 											'div',
@@ -1926,29 +2261,27 @@ window.__ModuleLoader__.load({
 												value: draft.validation.skill.invocation.userInvocable ? t('userOn') : t('userOff'),
 											}),
 											h(Field, { label: t('fieldBody'), value: formatBytes(draft.validation.bytes ?? 0) }),
-											draft.kind === 'folder'
-												? h(
-														'div',
-														{ className: 'dskm-fileList' },
-														h('div', { className: 'dskm-fileListHead' }, t('filesLabel')),
-														(draft.files ?? [])
-															.slice()
-															.sort((a, b) => a.path.localeCompare(b.path))
-															.map((file) =>
-																h(
-																	'div',
-																	{ key: file.path, className: 'dskm-fileListItem' },
-																	h('span', { className: 'dskm-fileListName' }, file.path),
-																	h('span', { className: 'dskm-fileListSize' }, formatBytes(new Blob([file.content]).size)),
-																),
-															),
-													)
-												: null,
+											h(
+												'div',
+												{ className: 'dskm-fileList' },
+												h('div', { className: 'dskm-fileListHead' }, t('filesLabel')),
+												(draft.files ?? [])
+													.slice()
+													.sort((a, b) => a.path.localeCompare(b.path))
+													.map((file) =>
+														h(
+															'div',
+															{ key: file.path, className: 'dskm-fileListItem' },
+															h('span', { className: 'dskm-fileListName' }, file.path),
+															h('span', { className: 'dskm-fileListSize' }, formatBytes(fileBytes(file))),
+														),
+													),
+											),
 										)
 									: h(
 											'div',
 											{ className: 'dskm-rejectBox' },
-											h('strong', { className: 'dskm-rejectTitle' }, draft.kind === 'folder' ? t('uploadFolderRejected') : t('uploadRejected')),
+											h('strong', { className: 'dskm-rejectTitle' }, t('uploadZipRejected')),
 											h('p', { className: 'dskm-rejectText' }, reasonLabel(draft.validation?.reason)),
 											draft.validation?.message === undefined
 												? null
@@ -1995,7 +2328,7 @@ window.__ModuleLoader__.load({
 										disabled: installing || draft.checking || draft.validation?.ok !== true || (conflictName !== undefined && draft.overwrite !== true),
 										onClick: () => void install(),
 									},
-									installing ? t('installing') : draft.validation?.ok === true ? t('doInstall') : draft.kind === 'folder' ? t('uploadFolderRejected') : t('uploadRejected'),
+									installing ? t('installing') : draft.validation?.ok === true ? t('doInstall') : t('uploadZipRejected'),
 								),
 							),
 						),
@@ -2126,6 +2459,30 @@ window.__ModuleLoader__.load({
 .dskm-emptyBody { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #6b7280); overflow-wrap: anywhere; }
 .dskm-foot { margin: 2px 0 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); overflow-wrap: anywhere; }
 
+/* Install page: local install panel + catalog list. */
+.dskm-install { display: flex; flex-direction: column; gap: 12px; }
+.dskm-panel { display: flex; flex-direction: column; gap: 9px; padding: 14px 15px; border-radius: 11px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); }
+.dskm-panelHead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dskm-panelTitle { margin: 0; font-size: 13px; line-height: 19px; font-weight: 600; }
+.dskm-panelMeta { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); overflow-wrap: anywhere; }
+.dskm-panelHint { margin: 0; font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); }
+.dskm-installActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dskm-installHint { font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-marketBar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.dskm-marketField { display: flex; flex-direction: column; gap: 4px; flex: 1 1 220px; min-width: 0; }
+.dskm-marketFieldLabel { font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-tertiary, #8b93a1); }
+.dskm-marketInput { height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); font: inherit; font-size: 12.5px; line-height: 18px; font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); color: var(--dsw-alias-label-primary, #1f2328); outline: none; transition: border-color .14s ease, box-shadow .14s ease; }
+.dskm-marketInput:focus { border-color: var(--dsw-alias-brand-primary, #4f6ef7); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 13%, transparent); }
+.dskm-marketTools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dskm-marketList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 420px; overflow-y: auto; border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-marketRow { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); }
+.dskm-marketRow:first-child { border-top: none; }
+.dskm-marketMain { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dskm-marketName { font-family: var(--ds-font-family-code, ui-monospace, Menlo, Consolas, monospace); font-size: 12.5px; line-height: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.dskm-marketDesc { margin: 0; font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary, #6b7280); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.dskm-marketTags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.dskm-marketSide { display: flex; align-items: center; gap: 6px; flex: none; }
+
 /* Drop zone + hidden inputs. */
 .dskm-dropzone { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 18px; border-radius: 11px; border: 1.5px dashed color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 40%, var(--dsw-alias-border-l2, #e5e7eb)); background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f6ef7) 5%, transparent); text-align: center; }
 .dskm-hiddenInput { display: none; }
@@ -2214,6 +2571,8 @@ window.__ModuleLoader__.load({
 .dskm-grid { grid-template-columns: 1fr; }
 .dskm-empty { flex-direction: column; align-items: flex-start; }
 .dskm-tableHead, .dskm-tableRow { grid-template-columns: minmax(0, 1fr) 48px 48px 60px; }
+.dskm-marketRow { flex-direction: column; align-items: stretch; }
+.dskm-marketSide { justify-content: flex-end; }
 }
 @media (prefers-reduced-motion: reduce) {
 .dskm-btn, .dskm-tab, .dskm-filterBtn, .dskm-switch, .dskm-switchKnob, .dskm-card { transition: none; }

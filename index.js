@@ -14,6 +14,10 @@
  *   DELETE /skills/<name>       → delete a per-user skill
  *   POST   /skills/<name>/state → enable/disable { enabled }, by moving the
  *                                 skill out of every scanned root
+ *   POST   /skills/unpack       → unpack an uploaded .zip into { files } for
+ *                                 preview, without writing anything
+ *   GET    /market              → list skills in a GitHub catalog (?source=)
+ *   POST   /market              → download and install one catalog skill
  *   GET    /usage               → load counts folded from session logs
  *
  * @module dsh-skill-catalog
@@ -22,10 +26,18 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { MAX_SKILL_FILE_BYTES, frontmatterBody, validateSkillDirectory, validateSkillDocument } from './lib/skill-file.js';
+import {
+	MAX_SKILL_DIRECTORY_BYTES,
+	MAX_SKILL_FILE_BYTES,
+	frontmatterBody,
+	validateSkillDirectory,
+	validateSkillDocument,
+} from './lib/skill-file.js';
 import { lintSkill } from './lib/skill-lint.js';
+import { MarketError, createSkillMarket, DEFAULT_MARKET_SOURCE } from './lib/skill-market.js';
 import { createSkillsStore, displayPath, resolveConfiguredPath } from './lib/skills-store.js';
 import { createUsageIndex } from './lib/skill-usage.js';
+import { ZipError, decodeText, readZipArchive } from './lib/zip-reader.js';
 
 export const name = 'skill-catalog';
 
@@ -35,10 +47,15 @@ const BASE_PATH = '/dsh-skill-catalog';
 const SKILLS_PATH = `${BASE_PATH}/skills`;
 const VALIDATE_PATH = `${BASE_PATH}/skills/validate`;
 const CONTENT_PATH = `${BASE_PATH}/skills/content`;
+const UNPACK_PATH = `${BASE_PATH}/skills/unpack`;
+const MARKET_PATH = `${BASE_PATH}/market`;
 const USAGE_PATH = `${BASE_PATH}/usage`;
 
 /** JSON envelope limit: a 512 KiB document can double in size once escaped. */
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/** Uploaded archives are capped before parsing; a skill may not exceed this. */
+const MAX_UNPACK_BYTES = 16 * 1024 * 1024;
 
 export function apply(ctx) {
 	const dshHome = resolveConfiguredPath(process.env.DSH_HOME, join(homedir(), '.dsh'));
@@ -47,6 +64,7 @@ export function apply(ctx) {
 		agentsHome: resolveConfiguredPath(process.env.DSH_AGENTS_HOME, join(homedir(), '.agents')),
 	});
 	const usageIndex = createUsageIndex({ sessionsRoot: join(dshHome, 'sessions') });
+	const market = createSkillMarket();
 
 	/**
 	 * The trust fence, resolved lazily so a missing service fails closed.
@@ -353,6 +371,117 @@ export function apply(ctx) {
 		'skill-catalog: GET /usage',
 	);
 
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: UNPACK_PATH,
+				handler: route(async (req, res) => {
+					if (req.method !== 'POST') {
+						sendMethodNotAllowed(res, 'POST');
+						return;
+					}
+					const body = await readBinaryBody(req, MAX_UNPACK_BYTES);
+					if (!body.ok) {
+						sendJson(res, body.status, { ok: false, code: body.code, message: body.message });
+						return;
+					}
+					let archive;
+					try {
+						archive = readZipArchive(body.value);
+					} catch (error) {
+						sendJson(res, error instanceof ZipError ? 422 : 500, {
+							ok: false,
+							code: error instanceof ZipError ? error.code : 'invalid-zip',
+							message: error instanceof Error ? error.message : String(error),
+						});
+						return;
+					}
+					const unpacked = unpackFiles(archive);
+					if (!unpacked.ok) {
+						sendJson(res, unpacked.status, { ok: false, code: unpacked.code, message: unpacked.message });
+						return;
+					}
+					const result = validateSkillDirectory(unpacked.files);
+					if (!result.ok) {
+						sendJson(res, 200, {
+							ok: false,
+							reason: result.reason,
+							...(result.field === undefined ? {} : { field: result.field }),
+							...(result.message === undefined ? {} : { message: result.message }),
+						});
+						return;
+					}
+					sendJson(res, 200, {
+						ok: true,
+						files: result.files,
+						bytes: result.bytes,
+						skill: result.skill,
+						lint: lintResultBody(result.lint),
+					});
+				}),
+			}),
+		'skill-catalog: POST /skills/unpack',
+	);
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'exact',
+				path: MARKET_PATH,
+				handler: route(async (req, res) => {
+					if (req.method === 'GET') {
+						const url = new URL(req.url ?? '/', 'http://localhost');
+						const source = url.searchParams.get('source') ?? DEFAULT_MARKET_SOURCE;
+						try {
+							const listing = await market.list(source);
+							sendJson(res, 200, { ok: true, defaultSource: DEFAULT_MARKET_SOURCE, ...listing });
+						} catch (error) {
+							sendMarketError(res, error);
+						}
+						return;
+					}
+					if (req.method === 'POST') {
+						const body = await readJsonBody(req);
+						if (!body.ok) {
+							sendJson(res, body.status, { ok: false, code: body.code, message: body.message });
+							return;
+						}
+						const source = body.value?.source ?? DEFAULT_MARKET_SOURCE;
+						const path = body.value?.path;
+						const overwrite = body.value?.overwrite === true;
+						try {
+							const bundle = await market.files(source, path);
+							const validation = validateSkillDirectory(bundle.files);
+							if (!validation.ok) {
+								sendJson(res, 422, { ok: false, code: 'invalid-skill', ...validation });
+								return;
+							}
+							const installed = await store.installDirectory({ files: validation.files, overwrite });
+							if (!installed.ok) {
+								const status = installed.code === 'exists' || installed.code === 'unsafe-target' ? 409 : 500;
+								sendJson(res, status, { ok: false, ...installed });
+								return;
+							}
+							sendJson(res, 201, {
+								ok: true,
+								skill: installed.skill,
+								replaced: installed.replaced,
+								shadows: installed.shadows,
+								source: bundle.source,
+								path: bundle.path,
+							});
+						} catch (error) {
+							sendMarketError(res, error);
+						}
+						return;
+					}
+					sendMethodNotAllowed(res, 'GET, POST');
+				}),
+			}),
+		'skill-catalog: GET/POST /market',
+	);
+
 	/**
 	 * @param {import('node:http').IncomingMessage} req
 	 * @param {import('node:http').ServerResponse} res
@@ -512,4 +641,154 @@ function unusedNames(skills, usage) {
 		}
 	}
 	return out;
+}
+
+/** Archive entries that are never part of a skill. */
+const UNPACK_SKIP_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '__MACOSX']);
+
+/**
+ * Flatten a zip archive into the `{ path, content | base64 }` shape the store
+ * installs, stripping the single top-level folder GitHub-style archives wrap
+ * everything in.
+ *
+ * @param {import('./lib/zip-reader.js').ZipArchive} archive
+ * @returns {{ ok: true, files: { path: string, content?: string, base64?: string }[] }
+ *   | { ok: false, status: number, code: string, message: string }}
+ */
+function unpackFiles(archive) {
+	const entries = archive.entries.filter((entry) => !entry.directory);
+	if (entries.length === 0) {
+		return { ok: false, status: 422, code: 'empty-archive', message: 'the archive contains no files' };
+	}
+	const prefix = archiveRootPrefix(entries);
+	/** @type {{ path: string, content?: string, base64?: string }[]} */
+	const files = [];
+	let total = 0;
+	for (const entry of entries) {
+		const stripped = prefix !== '' && entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
+		const path = stripped.replace(/\\/g, '/').replace(/^\/+/, '');
+		if (path === '') {
+			continue;
+		}
+		const segments = path.split('/');
+		if (segments.includes('..') || segments.some((segment) => segment === '' || segment === '.')) {
+			return { ok: false, status: 422, code: 'invalid-zip', message: `"${path}" escapes the archive root` };
+		}
+		const base = segments[segments.length - 1] ?? '';
+		if (UNPACK_SKIP_NAMES.has(base) || segments.some((segment) => segment === '__MACOSX')) {
+			continue;
+		}
+		let buffer;
+		try {
+			buffer = archive.read(entry.name);
+		} catch (error) {
+			return {
+				ok: false,
+				status: 422,
+				code: error instanceof ZipError ? error.code : 'invalid-zip',
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+		total += buffer.length;
+		if (total > MAX_SKILL_DIRECTORY_BYTES) {
+			return {
+				ok: false,
+				status: 413,
+				code: 'directory-too-large',
+				message: `the archive expands past ${MAX_SKILL_DIRECTORY_BYTES} bytes`,
+			};
+		}
+		const decoded = decodeText(buffer);
+		files.push(decoded.ok ? { path, content: decoded.text } : { path, base64: buffer.toString('base64') });
+	}
+	if (files.length === 0) {
+		return { ok: false, status: 422, code: 'empty-archive', message: 'the archive contains no usable files' };
+	}
+	return { ok: true, files };
+}
+
+/**
+ * Strip the `<repo>-<branch>/` wrapper GitHub adds, but never strip a folder
+ * when the archive already has a SKILL.md at its root.
+ *
+ * @param {import('./lib/zip-reader.js').ZipEntry[]} entries
+ * @returns {string}
+ */
+function archiveRootPrefix(entries) {
+	if (entries.some((entry) => entry.name.toLowerCase() === 'skill.md')) {
+		return '';
+	}
+	const first = entries[0]?.name ?? '';
+	const slash = first.indexOf('/');
+	if (slash <= 0) {
+		return '';
+	}
+	const prefix = first.slice(0, slash + 1);
+	return entries.every((entry) => entry.name.startsWith(prefix)) ? prefix : '';
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @param {unknown} error
+ */
+function sendMarketError(res, error) {
+	if (!(error instanceof MarketError)) {
+		sendJson(res, 500, {
+			ok: false,
+			code: 'internal',
+			message: error instanceof Error ? error.message : String(error),
+		});
+		return;
+	}
+	const status =
+		error.code === 'invalid-source' || error.code === 'invalid-path'
+			? 400
+			: error.code === 'not-found'
+				? 404
+				: error.code === 'archive-too-large' || error.code === 'directory-too-large'
+					? 413
+					: error.code === 'network-error' || error.code === 'unavailable'
+						? 502
+						: 422;
+	sendJson(res, status, { ok: false, code: error.code, message: error.message });
+}
+
+/**
+ * Read a raw zip upload. Only zip content types are accepted, and the body is
+ * drained on overflow so the 413 response still reaches the browser.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} limit
+ * @returns {Promise<{ ok: true, value: Buffer } | { ok: false, status: number, code: string, message?: string }>}
+ */
+async function readBinaryBody(req, limit) {
+	const contentType = String(req.headers['content-type'] ?? '')
+		.split(';')[0]
+		.trim()
+		.toLowerCase();
+	if (!['application/zip', 'application/x-zip-compressed', 'application/octet-stream'].includes(contentType)) {
+		return { ok: false, status: 415, code: 'unsupported-media-type', message: 'content-type must be application/zip' };
+	}
+	/** @type {Buffer[]} */
+	const chunks = [];
+	let size = 0;
+	let overflow = false;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > limit) {
+			overflow = true;
+			chunks.length = 0;
+			continue;
+		}
+		if (!overflow) {
+			chunks.push(chunk);
+		}
+	}
+	if (overflow) {
+		return { ok: false, status: 413, code: 'body-too-large', message: `the archive is larger than ${limit} bytes` };
+	}
+	if (size === 0) {
+		return { ok: false, status: 400, code: 'empty-body' };
+	}
+	return { ok: true, value: Buffer.concat(chunks, size) };
 }
