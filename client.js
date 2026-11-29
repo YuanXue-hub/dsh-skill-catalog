@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
 			tabSkills: 'Skills',
 			tabMonitor: 'Usage',
 			searchPlaceholder: 'Search by name or description',
-			searchClear: 'Clear search',
+			searchClear: 'Clear',
 			countLabel: '{count} skills',
 			countOne: '1 skill',
 			countFiltered: '{shown} of {total}',
@@ -209,7 +209,7 @@ window.__ModuleLoader__.load({
 			tabSkills: '技能',
 			tabMonitor: '监控',
 			searchPlaceholder: '搜索名称或描述',
-			searchClear: '清除搜索',
+			searchClear: '清除',
 			countLabel: '{count} 个技能',
 			countOne: '1 个技能',
 			countFiltered: '{shown} / {total}',
@@ -731,16 +731,6 @@ window.__ModuleLoader__.load({
 		// ---------------------------------------------------------------- icons
 
 		/** @param {{ size?: number }} props */
-		function IconClose(props) {
-			const size = props.size ?? 16;
-			return h(
-				'svg',
-				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-				h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }),
-			);
-		}
-
-		/** @param {{ size?: number }} props */
 		function IconUpload(props) {
 			const size = props.size ?? 16;
 			return h(
@@ -748,17 +738,6 @@ window.__ModuleLoader__.load({
 				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
 				h('path', { d: 'M8 10.5V2.5m0 0L4.8 5.7M8 2.5l3.2 3.2', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
 				h('path', { d: 'M2.75 10v2.25c0 .55.45 1 1 1h8.5c.55 0 1-.45 1-1V10', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-			);
-		}
-
-		/** @param {{ size?: number }} props */
-		function IconRefresh(props) {
-			const size = props.size ?? 16;
-			return h(
-				'svg',
-				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-				h('path', { d: 'M13 8a5 5 0 1 1-1.6-3.7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-				h('path', { d: 'M13.2 2.4v2.9H10.3', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
 			);
 		}
 
@@ -771,17 +750,6 @@ window.__ModuleLoader__.load({
 				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
 				h('circle', { cx: 7, cy: 7, r: 4.3, stroke: 'currentColor', strokeWidth: 1.5 }),
 				h('path', { d: 'M10.2 10.2 13.4 13.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-			);
-		}
-
-		/** A folder, for the directory-style upload. */
-		/** @param {{ size?: number }} props */
-		function IconFolder(props) {
-			const size = props.size ?? 16;
-			return h(
-				'svg',
-				{ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-				h('path', { d: 'M1.75 4.2c0-.5.4-.9.9-.9h3.1l1.3 1.6h6.3c.5 0 .9.4.9.9v6.1c0 .5-.4.9-.9.9H2.65c-.5 0-.9-.4-.9-.9V4.2z', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' }),
 			);
 		}
 
@@ -896,7 +864,8 @@ window.__ModuleLoader__.load({
 						'div',
 						{ className: 'dskm-modalHead' },
 						h('h3', { className: 'dskm-modalTitle' }, props.title),
-						h('button', { type: 'button', className: 'dskm-iconBtn', onClick: props.onClose, 'aria-label': t('previewClose') }, h(IconClose, { size: 14 })),
+						h('button', { type: 'button', className: 'dskm-btn dskm-btn--ghost dskm-btn--sm', onClick: props.onClose }, t('previewClose')),
+
 					),
 					h('div', { className: 'dskm-modalBody' }, props.children),
 					props.footer === undefined ? null : h('div', { className: 'dskm-modalFoot' }, props.footer),
@@ -1661,13 +1630,11 @@ window.__ModuleLoader__.load({
 					h(
 						'button',
 						{ key: 'upload-folder', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: openFolderPicker },
-						h(IconFolder, { size: 15 }),
 						h('span', null, t('uploadFolderBtn')),
 					),
 					h(
 						'button',
 						{ key: 'upload', type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-						h(IconUpload, { size: 15 }),
 						h('span', null, t('uploadBtn')),
 					),
 				);
@@ -1676,7 +1643,6 @@ window.__ModuleLoader__.load({
 				h(
 					'button',
 					{ key: 'refresh', type: 'button', className: 'dskm-btn dskm-btn--ghost', onClick: () => void load(), disabled: phase === 'loading' },
-					h(IconRefresh, { size: 14 }),
 					h('span', null, t('refresh')),
 				),
 			);
@@ -1778,7 +1744,7 @@ window.__ModuleLoader__.load({
 													onClick: () => setQuery(''),
 													'aria-label': t('searchClear'),
 												},
-												h(IconClose, { size: 12 }),
+												t('searchClear'),
 											),
 								),
 								h(
@@ -1837,8 +1803,7 @@ window.__ModuleLoader__.load({
 								h(
 									'button',
 									{ type: 'button', className: 'dskm-btn dskm-btn--primary', onClick: openFilePicker },
-									h(IconUpload, { size: 15 }),
-									h('span', null, t('uploadBtn')),
+
 								),
 							)
 						: null,
@@ -2071,7 +2036,7 @@ window.__ModuleLoader__.load({
 .dskm-searchInput { flex: 1 1 auto; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-primary, #1f2328); }
 .dskm-searchInput::placeholder { color: var(--dsw-alias-label-tertiary, #8b93a1); }
 .dskm-searchInput::-webkit-search-cancel-button { display: none; }
-.dskm-searchClear { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--dsw-alias-label-tertiary, #8b93a1); cursor: pointer; }
+.dskm-searchClear { display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 8px; border: none; border-radius: 999px; background: transparent; color: var(--dsw-alias-label-tertiary, #8b93a1); font: inherit; font-size: 11.5px; line-height: 1; cursor: pointer; }
 .dskm-searchClear:hover { background: var(--dsw-alias-bg-layer-2, #f4f5f7); color: var(--dsw-alias-label-primary, #1f2328); }
 .dskm-filter { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
 .dskm-filterBtn { appearance: none; border: none; background: transparent; font: inherit; font-size: 12px; line-height: 17px; padding: 4px 10px; border-radius: 6px; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; transition: background-color .14s ease, color .14s ease; }
@@ -2130,9 +2095,6 @@ window.__ModuleLoader__.load({
 .dskm-btn--danger { background: transparent; color: var(--dsw-alias-state-error-primary, #dc2626); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 40%, transparent); }
 .dskm-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 9%, transparent); }
 .dskm-btn--sm { height: 26px; padding: 0 10px; font-size: 12px; }
-.dskm-iconBtn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary, #6b7280); cursor: pointer; }
-.dskm-iconBtn:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .08)); color: var(--dsw-alias-label-primary, #1f2328); }
-.dskm-iconBtn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4f6ef7); outline-offset: 2px; }
 
 /* The expanded model-view panel inside a card. */
 .dskm-model { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); }
@@ -2254,7 +2216,7 @@ window.__ModuleLoader__.load({
 .dskm-tableHead, .dskm-tableRow { grid-template-columns: minmax(0, 1fr) 48px 48px 60px; }
 }
 @media (prefers-reduced-motion: reduce) {
-.dskm-btn, .dskm-iconBtn, .dskm-tab, .dskm-filterBtn, .dskm-switch, .dskm-switchKnob, .dskm-card { transition: none; }
+.dskm-btn, .dskm-tab, .dskm-filterBtn, .dskm-switch, .dskm-switchKnob, .dskm-card { transition: none; }
 }
 
 `;
