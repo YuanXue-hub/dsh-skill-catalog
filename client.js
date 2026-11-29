@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
 		const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 		/** Catalog used when the source field is left empty; mirrors the host. */
 		const DEFAULT_MARKET_SOURCE = 'anthropics/skills';
+		const MODELSCOPE_SOURCE = 'modelscope';
 		/** Mirror of the host's MAX_SKILL_DIRECTORY_FILES. */
 		const MAX_SKILL_DIRECTORY_FILES = 200;
 		/** The document the harness looks for inside a directory-style skill. */
@@ -135,16 +136,18 @@ window.__ModuleLoader__.load({
 			installLocalHint: 'Install a skill from this machine: pick its folder, or an archive that contains it.',
 			installLocalDropHint: 'You can also drop a folder or a .zip anywhere on this page.',
 			marketTitle: 'Skill catalog',
-			marketHint: 'Lists skills published in a GitHub repository — every folder with a SKILL.md at its root is one entry. Downloads and installs the whole folder.',
-			marketSourceLabel: 'Repository',
+			marketHint: 'A GitHub repository (every folder with a SKILL.md at its root is one entry), or the literal "modelscope" for the ModelScope skills center. Installs the whole folder; press Enter in the filter to search ModelScope server-side.',
+			marketSourceLabel: 'Source',
 			marketLoad: 'Load catalog',
 			marketReload: 'Reload catalog',
 			marketLoading: 'Loading…',
 			marketFailed: 'Could not load this catalog.',
-			marketSearchPlaceholder: 'Filter by name or path',
+			marketSearchPlaceholder: 'Filter by name or path — Enter to search',
 			marketCount: '{count} skills in this catalog',
 			marketEmpty: 'No skill in this catalog matches the filter.',
 			marketInvalid: 'Invalid',
+			marketTotal: '{count} skills',
+			marketDownloads: '{count} downloads',
 			marketTooLarge: 'Too large',
 			marketInstall: 'Install',
 			marketOverwrite: 'Replace',
@@ -326,16 +329,18 @@ window.__ModuleLoader__.load({
 			installLocalHint: '从这台机器安装技能：选择它的文件夹，或选择包含它的压缩包。',
 			installLocalDropHint: '也可以把文件夹或 .zip 拖到页面任意位置。',
 			marketTitle: '技能市场',
-			marketHint: '列出一个 GitHub 仓库里发布的技能——根目录带 SKILL.md 的文件夹就是一个条目。安装时会下载整个文件夹。',
-			marketSourceLabel: '仓库',
+			marketHint: '填 GitHub 仓库（根目录带 SKILL.md 的文件夹即一个条目），或填 modelscope 接入魔搭技能中心；安装时下载整个文件夹。ModelScope 下在过滤框按回车可服务端搜索。',
+			marketSourceLabel: '来源',
 			marketLoad: '加载市场',
 			marketReload: '刷新市场',
 			marketLoading: '正在加载…',
 			marketFailed: '这个市场加载失败。',
-			marketSearchPlaceholder: '按名称或路径过滤',
+			marketSearchPlaceholder: '按名称或路径过滤，回车搜索',
 			marketCount: '市场里共 {count} 个技能',
 			marketEmpty: '没有匹配这个过滤条件的技能。',
 			marketInvalid: '不合法',
+			marketTotal: '{count} 个技能',
+			marketDownloads: '下载 {count}',
 			marketTooLarge: '体积过大',
 			marketInstall: '安装',
 			marketOverwrite: '覆盖',
@@ -1719,12 +1724,14 @@ window.__ModuleLoader__.load({
 			}, []);
 
 			const loadMarket = useCallback(
-				async (sourceInput) => {
-					const source = (typeof sourceInput === 'string' ? sourceInput : marketSource).trim() || DEFAULT_MARKET_SOURCE;
+				async (sourceInput, searchInput) => {
+					const source = (typeof sourceInput === 'string' && sourceInput.trim() !== '' ? sourceInput : marketSource).trim() || DEFAULT_MARKET_SOURCE;
+					const search = typeof searchInput === 'string' ? searchInput.trim() : '';
 					setMarketPhase('loading');
 					setMarketError('');
 					setMarketConflict(null);
-					const result = await api('GET', `market?source=${encodeURIComponent(source)}`);
+					const query = search === '' ? '' : `&q=${encodeURIComponent(search)}`;
+					const result = await api('GET', `market?source=${encodeURIComponent(source)}${query}`);
 					if (result.ok && result.data !== undefined) {
 						setMarketSkills(Array.isArray(result.data.skills) ? result.data.skills : []);
 						setMarketMeta({ source: result.data.source, archive: result.data.archive });
@@ -1743,7 +1750,9 @@ window.__ModuleLoader__.load({
 					const sourceText =
 						source === undefined || source === null
 							? marketSource
-							: `${source.owner}/${source.repo}` + (typeof source.ref === 'string' ? `@${source.ref}` : '');
+							: source.kind === 'modelscope'
+								? MODELSCOPE_SOURCE
+								: `${source.owner}/${source.repo}` + (typeof source.ref === 'string' ? `@${source.ref}` : '');
 					setMarketBusy(skill.path);
 					const result = await api('POST', 'market', { source: sourceText, path: skill.path, overwrite: overwrite === true });
 					setMarketBusy(null);
@@ -1802,7 +1811,9 @@ window.__ModuleLoader__.load({
 			const marketLabel =
 				marketMeta === null || marketMeta.source === null || marketMeta.source === undefined
 					? ''
-					: `${marketMeta.source.owner}/${marketMeta.source.repo}` + (typeof marketMeta.source.ref === 'string' ? `@${marketMeta.source.ref}` : '');
+					: marketMeta.source.kind === 'modelscope'
+						? `ModelScope · ${t('marketTotal', { count: marketMeta.source.total ?? marketSkills.length })}`
+						: `${marketMeta.source.owner}/${marketMeta.source.repo}` + (typeof marketMeta.source.ref === 'string' ? `@${marketMeta.source.ref}` : '');
 
 			/** @type {React.ReactNode[]} */
 			const headerActions = [
@@ -1881,6 +1892,12 @@ window.__ModuleLoader__.load({
 										placeholder: t('marketSearchPlaceholder'),
 										'aria-label': t('marketSearchPlaceholder'),
 										onChange: (event) => setMarketQuery(event.target.value),
+										onKeyDown: (event) => {
+											if (event.key === 'Enter' && marketMeta?.source?.kind === 'modelscope') {
+												event.preventDefault();
+												void loadMarket(undefined, event.target.value);
+											}
+										},
 									}),
 									marketQuery === ''
 										? null
@@ -1918,8 +1935,15 @@ window.__ModuleLoader__.load({
 														'div',
 														{ className: 'dskm-marketTags' },
 														h('span', { className: 'dskm-chip' }, skill.path),
-														h('span', { className: 'dskm-chip dskm-chip--muted' }, t('fileCount', { count: skill.files })),
-														h('span', { className: 'dskm-chip dskm-chip--muted' }, formatBytes(skill.bytes ?? 0)),
+														typeof skill.files === 'number'
+															? h('span', { className: 'dskm-chip dskm-chip--muted' }, t('fileCount', { count: skill.files }))
+															: null,
+														typeof skill.bytes === 'number'
+															? h('span', { className: 'dskm-chip dskm-chip--muted' }, formatBytes(skill.bytes))
+															: null,
+														typeof skill.downloads === 'number'
+															? h('span', { className: 'dskm-chip dskm-chip--muted' }, t('marketDownloads', { count: skill.downloads }))
+															: null,
 													),
 												),
 												h(

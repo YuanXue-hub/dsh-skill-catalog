@@ -433,8 +433,9 @@ export function apply(ctx) {
 					if (req.method === 'GET') {
 						const url = new URL(req.url ?? '/', 'http://localhost');
 						const source = url.searchParams.get('source') ?? DEFAULT_MARKET_SOURCE;
+						const search = url.searchParams.get('q') ?? '';
 						try {
-							const listing = await market.list(source);
+							const listing = await market.list(source, { search });
 							sendJson(res, 200, { ok: true, defaultSource: DEFAULT_MARKET_SOURCE, ...listing });
 						} catch (error) {
 							sendMarketError(res, error);

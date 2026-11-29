@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 
 import { MAX_ARCHIVE_ENTRIES, ZipError, decodeText, readZipArchive } from '../lib/zip-reader.js';
-import { createSkillMarket, parseGithubSource } from '../lib/skill-market.js';
+import { createSkillMarket, parseGithubSource, parseMarketSource } from '../lib/skill-market.js';
 import { validateSkillDirectory } from '../lib/skill-file.js';
 import { createSkillsStore } from '../lib/skills-store.js';
 
@@ -234,6 +234,128 @@ await checkAsync('market caps oversized archive', async () => {
 		maxArchiveBytes: 1000,
 	});
 	await assert.rejects(() => big.list('owner/repo'), (error) => error.code === 'archive-too-large');
+});
+
+// --- ModelScope catalog -----------------------------------------------------
+const msZip = buildZip([
+	{ name: 'skills-demo-skill-master-0123456789abcdef0123456789abcdef01234567/', data: '' },
+	{ name: 'skills-demo-skill-master-0123456789abcdef0123456789abcdef01234567/SKILL.md', data: SKILL_MD },
+	{ name: 'skills-demo-skill-master-0123456789abcdef0123456789abcdef01234567/scripts/run.py', data: 'print(1)\n' },
+	{ name: 'skills-demo-skill-master-0123456789abcdef0123456789abcdef01234567/logo.png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47]) },
+]);
+
+const msListing = {
+	success: true,
+	data: {
+		total: 89211,
+		page_number: 1,
+		page_size: 60,
+		skills: [
+			{ id: '@acme/demo-skill', display_name: 'Demo Skill', description: 'A demo.', category: 'developer-tools', downloads: 12 },
+			{ id: 'acme/bad_name', display_name: '', description: '', category: 'other', downloads: 3 },
+		],
+	},
+};
+
+const msCalls = [];
+const msFetch = async (url) => {
+	msCalls.push(String(url));
+	if (String(url).includes('/openapi/v1/skills')) {
+		const body = Buffer.from(JSON.stringify(msListing));
+		return {
+			ok: true,
+			status: 200,
+			headers: { get: () => null },
+			body: (async function* () {
+				yield body;
+			})(),
+			async arrayBuffer() {
+				return body;
+			},
+		};
+	}
+	return {
+		ok: true,
+		status: 200,
+		headers: { get: () => null },
+		body: (async function* () {
+			yield msZip;
+		})(),
+		async arrayBuffer() {
+			return msZip;
+		},
+	};
+};
+const msMarket = createSkillMarket({ fetchImpl: msFetch });
+
+check('modelscope source keyword', () => assert.deepEqual(parseMarketSource('modelscope'), { kind: 'modelscope' }));
+check('modelscope source url', () =>
+	assert.deepEqual(parseMarketSource('https://www.modelscope.cn/skills'), { kind: 'modelscope' }));
+check('github source through parseMarketSource', () =>
+	assert.deepEqual(parseMarketSource('anthropics/skills'), { kind: 'github', owner: 'anthropics', repo: 'skills' }));
+check('parseMarketSource rejects junk', () => assert.equal(parseMarketSource('nope nope'), null));
+
+await checkAsync('modelscope list maps entries', async () => {
+	const listing = await msMarket.list('modelscope');
+	assert.equal(listing.source.kind, 'modelscope');
+	assert.equal(listing.source.total, 89211);
+	assert.equal(listing.archive, null);
+	assert.equal(listing.skills.length, 2);
+	assert.equal(listing.skills[0].name, 'Demo Skill');
+	assert.equal(listing.skills[0].path, '@acme/demo-skill');
+	assert.equal(listing.skills[0].valid, true);
+	assert.equal(listing.skills[0].downloads, 12);
+	assert.equal(listing.skills[1].name, 'bad_name');
+	assert.equal(listing.skills[1].valid, false);
+});
+
+await checkAsync('modelscope list forwards the search term', async () => {
+	msCalls.length = 0;
+	await msMarket.list('modelscope', { search: 'demo skill' });
+	const searchCall = msCalls.find((url) => url.includes('/openapi/v1/skills'));
+	assert.ok(searchCall.includes('search=demo%20skill'), searchCall);
+	assert.ok(searchCall.includes('page_size=60'), searchCall);
+});
+
+await checkAsync('modelscope files strip the wrapper directory', async () => {
+	const bundle = await msMarket.files('modelscope', '@acme/demo-skill');
+	const byPath = new Map(bundle.files.map((file) => [file.path, file]));
+	assert.deepEqual([...byPath.keys()].sort(), ['SKILL.md', 'logo.png', 'scripts/run.py']);
+	assert.equal(byPath.get('scripts/run.py').content, 'print(1)\n');
+	assert.equal(byPath.get('logo.png').base64, Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'));
+	assert.equal(bundle.source.kind, 'modelscope');
+});
+
+await checkAsync('modelscope archive url encodes the owner', async () => {
+	msCalls.length = 0;
+	await msMarket.files('modelscope', '@acme/demo-skill');
+	const archiveCall = msCalls.find((url) => url.includes('/archive/zip/master'));
+	assert.ok(archiveCall.includes('/skills/%40acme/demo-skill/archive/zip/master'), archiveCall);
+});
+
+await checkAsync('modelscope rejects a bad skill id', async () => {
+	await assert.rejects(() => msMarket.files('modelscope', 'acme'), (error) => error.code === 'invalid-path');
+});
+
+await checkAsync('modelscope maps a missing archive to not-found', async () => {
+	const missing = createSkillMarket({
+		fetchImpl: async () => ({ ok: false, status: 404, headers: { get: () => null }, body: null }),
+	});
+	await assert.rejects(() => missing.files('modelscope', '@acme/demo-skill'), (error) => error.code === 'not-found');
+});
+
+await checkAsync('modelscope skill validates and installs', async () => {
+	const bundle = await msMarket.files('modelscope', '@acme/demo-skill');
+	const validation = validateSkillDirectory(bundle.files);
+	assert.equal(validation.ok, true, JSON.stringify(validation));
+	const home = await mkdtemp(join(tmpdir(), 'dsh-market-ms-'));
+	const store = createSkillsStore({ dshHome: home, agentsHome: `${home}-agents` });
+	const installed = await store.installDirectory({ files: validation.files });
+	assert.equal(installed.ok, true, JSON.stringify(installed));
+	const png = await readFile(join(home, 'skills', 'demo-skill', 'logo.png'));
+	assert.deepEqual([...png], [0x89, 0x50, 0x4e, 0x47]);
+	await rm(home, { recursive: true, force: true });
+	await rm(`${home}-agents`, { recursive: true, force: true });
 });
 
 // --- binary install round-trip ---------------------------------------------

@@ -37,11 +37,12 @@ Harness 的 skill-filesystem provider 会扫这些用户级根：
 
 ## 技能市场
 
-Harness 本身没有技能市场，公开技能集合最常见的发布形式是「GitHub 上按目录组织技能的仓库」，所以「安装」页的市场直接把仓库当目录：
+Harness 本身没有技能市场，公开技能集合最常见的发布形式是「GitHub 上按目录组织技能的仓库」或托管在技能中心，所以「安装」页的市场支持两种来源：
 
-- 默认源 `anthropics/skills`（官方技能集），也可以填任意 `owner/repo`，支持 `@ref` / `#ref` / `https://github.com/owner/repo`。
+- **GitHub**：默认源 `anthropics/skills`（官方技能集），也可以填任意 `owner/repo`，支持 `@ref` / `#ref` / `https://github.com/owner/repo`。
+- **ModelScope（魔搭）**：来源填 `modelscope`（也接受 `modelscope.cn` / `https://www.modelscope.cn/skills`），列表来自魔搭技能中心公开检索接口，支持服务端搜索（在过滤框按回车）。条目按 id 安装，如 `@acme/my-skill`。
 - 插件下载 GitHub 生成的源码压缩包（`codeload.github.com`，不需要 token、不吃 API 限流），从中央目录里找出所有 `*/SKILL.md`：每个这样的目录就是一个可安装技能。
-- 列表展示名称、描述、路径、文件数与体积；装的时候只取该目录下的文件，二进制按 base64 传输，落盘后字节一致。
+- 列表展示名称、描述、路径、文件数与体积（ModelScope 只展示下载量，体积要到安装时才下载）；二进制按 base64 传输，落盘后字节一致。
 - 仓库压缩包 ≤ 32 MB；单个技能仍需满足 ≤ 8 MB / ≤ 200 文件，超限的条目标「体积过大」而不给安装按钮。
 - 已解析的仓库缓存 10 分钟，列表后紧跟安装不会重复下载。
 
@@ -114,7 +115,7 @@ icon.svg             # 插件图标
 | `DELETE` | `/skills/<name>` | 删除 `~/.dsh/skills` 内的技能 |
 | `POST` | `/skills/<name>/state` | 启用 / 禁用 `{ enabled }`；禁用是把目录挪到 `~/.dsh/.skill-catalog/disabled/`，模型随即看不到它 |
 | `POST` | `/skills/unpack` | 只解压不落盘：`application/zip` 原始体 → `{ ok, files, bytes, skill, lint }`，供安装前预览 |
-| `GET` | `/market?source=` | 列出某个 GitHub 仓库里的技能（默认 `anthropics/skills`） |
+| `GET` | `/market?source=&q=` | 列出某个 GitHub 仓库（默认 `anthropics/skills`）或 `modelscope` 技能中心里的技能；`q` 仅 ModelScope 生效 |
 | `POST` | `/market` | 从市场安装 `{ source, path, overwrite? }` → 201 / 409 / 422 / 413 / 502 |
 
 `GET /skills` 的每条技能都带 `lint`（模型可见性检查）和 `usage`（真实加载记录）。
